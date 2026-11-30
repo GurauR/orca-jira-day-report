@@ -1,0 +1,25 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+- Collects today's own commits in local Orca worktrees, the focused workspace and agent activity.
+- Gets the ticket key from the commit subject, or else from the branch name. The pattern and
+  project allowlist are settings.
+- Estimates time on one timeline, so tickets never overlap and long gaps count as breaks. The
+  result is rounded.
+- Adds an editable panel to change hours, untick an entry, edit the description, assign commits
+  without a key and copy the report. Edits are kept when the plugin collects again.
+- Pushes to Jira native worklogs or Tempo after a review of the exact request bodies. An entry is
+  never pushed twice.
+- Shows today's total in the status bar, with a warning when commits have no ticket.
+- Adds a week calendar laid out by hour like Tempo's, in the sidebar and as a full-width tab
+  (tab bar **+** menu). Tempo worklogs are filled blocks and suggestions are dashed, each placed
+  when the work began. Drag to move, drag the edge to resize, click to edit.
+- Lets you change and delete Tempo worklogs from the calendar, after a confirmation.
+- You can move between weeks, and past weeks are rebuilt from git.
+- Adds reminders shown inside Orca (status bar and calendar banner; desktop notifications are
+  optional): a daily one at a time you choose (weekdays), repeated every 30 minutes while hours
+  wait to be pushed, and one once your first
+  tracked work of the day began a set number of hours ago (9 by default: 8 hours of work plus a
+  1-hour break).
+- Uses Orca's own Jira connection when it has one, so Tempo needs only a Tempo token.

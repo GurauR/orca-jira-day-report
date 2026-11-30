@@ -1,0 +1,202 @@
+{
+  "manifestVersion": 2,
+  "id": "jira-day-report",
+  "name": "Jira Day Report",
+  "version": "0.1.0",
+  "description": "Tracks which tickets you worked on from your Orca worktrees (git commits, focused workspace, agent activity) and shows them in a week calendar next to what is already logged, then posts them as worklogs, for Jira and Tempo.",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "jira-day-report",
+        "title": "Jira Day Report",
+        "icon": "calendar",
+        "entry": "src/sidebar.ts",
+        "ui": "html"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "week",
+        "title": "Week calendar",
+        "extensions": [
+          ".jdr-week"
+        ],
+        "entry": "src/tab.ts",
+        "frame": "isolated"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "week",
+        "title": "Jira Day Report: week calendar",
+        "extension": ".jdr-week"
+      }
+    ],
+    "commands": [
+      {
+        "id": "dismissReminder",
+        "title": "Jira Day Report: dismiss reminder"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "today",
+        "text": "0m",
+        "icon": "calendar",
+        "tooltip": "Jira Day Report: time tracked today",
+        "command": "dismissReminder"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "agent.status.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "jiraBaseUrl",
+        "title": "Jira base URL",
+        "description": "Leave empty to use Orca's own Jira connection. Set it (with email and a token in the panel) to use a different account.",
+        "type": "string",
+        "default": "",
+        "placeholder": "https://your-site.atlassian.net"
+      },
+      {
+        "key": "jiraEmail",
+        "title": "Jira email",
+        "description": "Leave empty to use Orca's Jira connection. The Atlassian account email the API token belongs to.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "destination",
+        "title": "Post worklogs to",
+        "description": "Jira worklogs need a Jira API token; Tempo needs a Tempo token and uses Orca's Jira connection for lookups.",
+        "type": "string",
+        "default": "jira",
+        "enum": [
+          "jira",
+          "tempo"
+        ],
+        "enumLabels": [
+          "Jira (native worklog)",
+          "Tempo"
+        ]
+      },
+      {
+        "key": "tempoBaseUrl",
+        "title": "Tempo API base URL",
+        "description": "https://api.tempo.io works for every region; https://api.eu.tempo.io or https://api.us.tempo.io also work.",
+        "type": "string",
+        "default": "https://api.tempo.io"
+      },
+      {
+        "key": "dailyHours",
+        "title": "Hours per day",
+        "description": "A day turns green in the week view once this much is logged.",
+        "type": "number",
+        "default": 8,
+        "minimum": 0,
+        "maximum": 24
+      },
+      {
+        "key": "reminderTime",
+        "title": "Remind me to log hours at",
+        "description": "Weekdays, as HH:mm (e.g. 18:00). Empty: no reminder.",
+        "type": "string",
+        "default": "",
+        "placeholder": "18:00",
+        "maxLength": 5
+      },
+      {
+        "key": "reminderRepeatMinutes",
+        "title": "Remind again every (minutes)",
+        "description": "After the first reminder, repeat it this often while today still has hours waiting to be pushed. 0: only once.",
+        "type": "integer",
+        "default": 30,
+        "minimum": 0,
+        "maximum": 480
+      },
+      {
+        "key": "workdayAlertHours",
+        "title": "Notify this many hours after my first work",
+        "description": "One notification a day, this long after your first tracked work began: your hours per day plus breaks. 0: off.",
+        "type": "number",
+        "default": 9,
+        "minimum": 0,
+        "maximum": 24
+      },
+      {
+        "key": "desktopNotify",
+        "title": "Also show desktop notifications",
+        "description": "Reminders always show inside Orca (status bar and calendar). Turn this on to also get a Windows/macOS notification.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "roundingMinutes",
+        "title": "Round to (minutes)",
+        "type": "integer",
+        "default": 15,
+        "minimum": 1,
+        "maximum": 120
+      },
+      {
+        "key": "idleMinutes",
+        "title": "Idle threshold (minutes)",
+        "description": "A gap between two signals longer than this counts as a break.",
+        "type": "integer",
+        "default": 90,
+        "minimum": 5,
+        "maximum": 600
+      },
+      {
+        "key": "keyPattern",
+        "title": "Ticket key pattern",
+        "description": "Regular expression matched on commit subjects, then branch names.",
+        "type": "string",
+        "default": "\\b[A-Z][A-Z0-9]+-\\d+\\b"
+      },
+      {
+        "key": "projectKeys",
+        "title": "Project keys",
+        "description": "Comma-separated allowlist (e.g. ABC, XYZ). Empty allows every project; set it to drop matches like UTF-8 or SHA-256.",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ]
+}
