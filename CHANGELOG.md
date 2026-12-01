@@ -7,6 +7,12 @@
   project allowlist are settings.
 - Estimates time on one timeline, so tickets never overlap and long gaps count as breaks. The
   result is rounded.
+- The time you are present on a worktree (your last commit or focus switch) comes before
+  agents. Agents get only the time nobody else claims, shared evenly when several run at once. A
+  focus past the idle threshold keeps 15 minutes instead of none, and worktrees you only click
+  through don't count.
+- Time in a workspace without a ticket key (such as a chat on `master`) shows as a grey
+  "project · branch" block. Assign it a ticket to add its time to that ticket's suggestion.
 - Adds an editable panel to change hours, untick an entry, edit the description, assign commits
   without a key and copy the report. Edits are kept when the plugin collects again.
 - Pushes to Jira native worklogs or Tempo after a review of the exact request bodies. An entry is

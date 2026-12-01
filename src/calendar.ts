@@ -1,13 +1,13 @@
 // The week calendar, drawn with plain DOM so blocks can sit on an hour grid and be dragged.
 // Used by the sidebar panel (src/sidebar.ts) and the full-width tab (src/tab.ts); narrow widths
 // show one day at a time. Every change goes through the worker (plugin.request).
-import { formatMinutes, parseHours, reportText } from './core'
+import { contextSentence, formatMinutes, parseHours, reportText } from './core'
 import { fromMin, hourRange, lanes, snap, toMin } from './layout'
 import type { DayView, EntryView, LoggedWorklog, PlannedWorklog, SetupStatus, WeekView } from './protocol'
 
 type Block = {
   id: string
-  kind: 'logged' | 'sugg' | 'off'
+  kind: 'logged' | 'sugg' | 'off' | 'ctx'
   editable: boolean
   date: string
   key: string | null
@@ -16,11 +16,14 @@ type Block = {
   minutes: number
   entry?: EntryView
   logged?: LoggedWorklog
+  /** Time in a workspace with no ticket: its `project · branch` label. */
+  context?: string
 }
 
 type Drawer =
   | { kind: 'entry'; date: string; key: string }
   | { kind: 'logged'; id: string }
+  | { kind: 'context'; date: string; label: string }
   | { kind: 'day'; date: string }
   | { kind: 'push'; date: string; destination: string; worklogs: PlannedWorklog[] }
   | { kind: 'setup' }
@@ -80,6 +83,7 @@ label { display: block; color: var(--dim); margin: 8px 0 2px; }
 .block.logged { background: color-mix(in srgb, var(--blue) 30%, var(--bg)); border-left: 3px solid var(--blue); }
 .block.sugg { background: color-mix(in srgb, var(--amber) 10%, var(--bg)); border: 1.5px dashed var(--amber); }
 .block.off { background: transparent; border: 1px dashed var(--line); opacity: .55; }
+.block.ctx { background: color-mix(in srgb, var(--dim) 8%, var(--bg)); border: 1px dashed var(--dim); }
 .block.pending { outline: 2px solid var(--amber); }
 .block.editable { cursor: grab; }
 .block .k { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -151,6 +155,9 @@ function blocksOf(w: WeekView, day: DayView): Block[] {
     if (e.pushed && w.logged) continue // already in Tempo, drawn above
     const kind = e.pushed ? 'logged' : e.include && e.minutes > 0 ? 'sugg' : 'off'
     out.push({ id: `e:${e.key}`, kind, editable: !e.pushed, date: day.date, key: e.key, title: e.title, start: toMin(e.startTime), minutes: Math.max(e.minutes, 15), entry: e })
+  }
+  for (const c of day.contexts) {
+    out.push({ id: `c:${c.label}`, kind: 'ctx', editable: false, date: day.date, key: c.label, title: 'No ticket: click to assign one', start: toMin(c.startTime), minutes: Math.max(c.minutes, 15), context: c.label })
   }
   return out
 }
@@ -241,7 +248,11 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
       el.removeEventListener('pointermove', move)
       el.removeEventListener('pointerup', up)
       if (!moved) {
-        drawer = b.logged ? { kind: 'logged', id: b.logged.id } : { kind: 'entry', date: b.date, key: b.key as string }
+        drawer = b.logged
+          ? { kind: 'logged', id: b.logged.id }
+          : b.context
+            ? { kind: 'context', date: b.date, label: b.context }
+            : { kind: 'entry', date: b.date, key: b.key as string }
         confirmDelete = false
         render()
         return
@@ -356,7 +367,7 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
         const el = h('div', {
           class: `block ${b.kind} ${tiny ? 'tiny' : ''} ${b.editable ? 'editable' : ''} ${pending && b.logged?.id === pending.id ? 'pending' : ''}`,
           style: `top: ${(b.start - first) * PPM}px; height: ${b.minutes * PPM - 2}px; left: calc(${(lane / of) * 100}% + 2px); width: calc(${100 / of}% - 4px)`,
-          title: `${b.key ?? 'Unknown issue'}${b.title ? ` · ${b.title}` : ''}\n${fromMin(b.start)}–${fromMin(b.start + b.minutes)} (${hrs(b.minutes)})\n${b.kind === 'logged' ? (w.logged ? 'In Tempo' : 'Pushed') : b.kind === 'sugg' ? 'Suggested, not pushed yet' : 'Left out of the push'}`
+          title: `${b.key ?? 'Unknown issue'}${b.title ? ` · ${b.title}` : ''}\n${fromMin(b.start)}–${fromMin(b.start + b.minutes)} (${hrs(b.minutes)})\n${b.kind === 'logged' ? (w.logged ? 'In Tempo' : 'Pushed') : b.kind === 'sugg' ? 'Suggested, not pushed yet' : b.kind === 'ctx' ? 'No ticket: click to assign one' : 'Left out of the push'}`
         },
           h('div', { class: 'k' }, b.key ?? '?'),
           h('div', { class: 's' }, tiny ? hrs(b.minutes) : `${fromMin(b.start)}–${fromMin(b.start + b.minutes)} · ${hrs(b.minutes)}`),
@@ -435,9 +446,30 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
       h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Start'), start), h('div', {}, h('label', {}, 'Hours'), hours)),
       h('label', {}, 'Description'), desc,
       h('label', { class: 'check' }, include, 'Include in the push'),
+      ...e.contexts.map((label) => h('div', { class: 'item' }, `Includes the time in ${label}`, h('div', { class: 'row' },
+        h('button', { disabled: busy || Boolean(e.pushed), onClick: () => void act(() => plugin.request('day.assign', { date, context: label, key: '' })) }, 'Remove')
+      ))),
       e.commits.length ? h('h3', {}, `${e.commits.length} commit(s)`) : null,
       ...e.commits.map((c) => h('div', { class: 'item' }, `${clock(c.ts)} ${c.subject}`, h('div', { class: 'muted' }, c.repo))),
       h('div', { class: 'actions' }, h('button', { class: 'primary', disabled: busy || !w.configured, onClick: () => void review(date) }, `Review and push ${shortDay(date)}`))
+    )
+  }
+
+  function contextDrawer(w: WeekView, date: string, label: string): HTMLElement | null {
+    const c = w.days.find((d) => d.date === date)?.contexts.find((x) => x.label === label)
+    if (!c) return null
+    const key = h('input', { placeholder: 'ABC-123' })
+    const assign = (): void => {
+      drawer = null
+      void act(() => plugin.request('day.assign', { date, context: label, key: key.value }))
+    }
+    key.addEventListener('keydown', (ev) => ev.key === 'Enter' && assign())
+    return shell(
+      h('span', {}, `${label} · ${longDay(date)}`),
+      h('div', {}, `${contextSentence(label)}, about ${hrs(c.minutes)} from ${c.startTime}.`),
+      h('div', { class: 'muted' }, "This workspace has no ticket key, so the time can't be pushed yet. Give it a ticket: the time joins that ticket's entry for this day."),
+      h('label', {}, 'Ticket'),
+      h('div', { class: 'row' }, key, h('button', { class: 'primary', disabled: busy, onClick: assign }, 'Assign'))
     )
   }
 
@@ -629,6 +661,7 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
     switch (drawer.kind) {
       case 'entry': return entryDrawer(w, drawer.date, drawer.key)
       case 'logged': return loggedDrawer(w, drawer.id)
+      case 'context': return contextDrawer(w, drawer.date, drawer.label)
       case 'day': return dayDrawer(w, drawer.date)
       case 'push': return pushDrawer(drawer)
       case 'setup': return status ? setupDrawer(status) : null

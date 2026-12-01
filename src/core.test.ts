@@ -12,6 +12,7 @@ import {
   offsetAt,
   parseHours,
   planWorklogs,
+  reportText,
   roundMinutes,
   weekStart,
   dueNotifications,
@@ -22,7 +23,7 @@ import {
 const DAY = '2026-11-30'
 const START = dayStart(DAY)
 const at = (h: number, m = 0): number => new Date(2026, 10, 30, h, m).getTime()
-const commit = (ts: number, key: string | null): Point => ({ ts, key, claimsBefore: true })
+const commit = (ts: number, key: string | null): Point => ({ ts, key, kind: 'commit' })
 const opts = { dayStart: START, idleMinutes: 90 }
 
 test('a single commit counts the lead time', () => {
@@ -48,11 +49,82 @@ test('interleaved tickets never add up past the wall clock', () => {
 
 test('a focus switch hands the time before it to the previous ticket', () => {
   const est = estimate(
-    [commit(at(10), 'A-1'), { ts: at(10, 40), key: 'B-2', claimsBefore: false }, commit(at(11), 'B-2')],
+    [commit(at(10), 'A-1'), { ts: at(10, 40), key: 'B-2', kind: 'focus' }, commit(at(11), 'B-2')],
     opts
   )
   assert.equal(est.get('A-1'), 15 + 40)
   assert.equal(est.get('B-2'), 20)
+})
+
+test('clicking through worktrees does not draft a block', () => {
+  const day = emptyDay(DAY)
+  day.focus = [
+    { ts: at(9), key: 'A-1' },
+    { ts: at(9) + 5_000, key: 'B-2' },
+    { ts: at(9) + 10_000, key: 'C-3' }
+  ]
+  const v = buildView(day, {}, { idleMinutes: 90, roundingMinutes: 15, destination: 'jira', jiraBaseUrl: '', configured: true }, at(9) + 20_000)
+  assert.deepEqual(v.entries.filter((e) => e.minutes > 0).map((e) => e.key), [])
+})
+
+test('the workspace you are on right now counts up to now', () => {
+  const day = emptyDay(DAY)
+  day.focus = [{ ts: at(9), key: 'A-1' }]
+  const v = buildView(day, {}, { idleMinutes: 90, roundingMinutes: 15, destination: 'jira', jiraBaseUrl: '', configured: true }, at(9, 20))
+  assert.equal(v.entries.find((e) => e.key === 'A-1')?.estimatedMinutes, 20)
+})
+
+test('a focus past the idle threshold keeps a lead of time, not zero', () => {
+  const est = estimate([{ ts: at(9), key: 'A-1', kind: 'focus' }], { ...opts, end: at(9, 89) })
+  assert.equal(est.get('A-1'), 89)
+  assert.equal(estimate([{ ts: at(9), key: 'A-1', kind: 'focus' }], { ...opts, end: at(11) }).get('A-1'), 15)
+})
+
+test('a background agent does not take the time of the ticket you focus', () => {
+  const est = estimate(
+    [{ ts: at(9), key: 'A-1', kind: 'agent', end: at(12) }, { ts: at(10), key: 'B-2', kind: 'focus' }],
+    { dayStart: START, idleMinutes: 30, end: at(12) }
+  )
+  // A-1 alone until you show up on B-2, B-2 while you are there (gone quiet: 15 min), then A-1 again.
+  assert.equal(est.get('A-1'), 60 + 105)
+  assert.equal(est.get('B-2'), 15)
+})
+
+test('parallel agents split the time nobody else claims', () => {
+  const est = estimate(
+    [
+      { ts: at(9), key: 'A-1', kind: 'agent', end: at(10) },
+      { ts: at(9), key: 'B-2', kind: 'agent', end: at(10) },
+      { ts: at(9, 30), key: 'B-2', kind: 'agent', end: at(10) }
+    ],
+    opts
+  )
+  assert.equal(est.get('A-1'), 30)
+  assert.equal(est.get('B-2'), 30)
+})
+
+test('an agent span left open on a past day stops at its midnight', () => {
+  const day = emptyDay(DAY)
+  day.agents = [{ pane: 'p', key: 'A-1', start: at(23), end: null }]
+  const v = buildView(day, {}, { idleMinutes: 90, roundingMinutes: 15, destination: 'jira', jiraBaseUrl: '', configured: true }, at(23) + 86_400_000)
+  assert.equal(v.entries.find((e) => e.key === 'A-1')?.estimatedMinutes, 60)
+})
+
+test('time in a workspace without a ticket is shown, and joins the ticket it is assigned to', () => {
+  const day = emptyDay(DAY)
+  day.focus = [{ ts: at(9), key: null, ctx: 'fairmatserver · master' }]
+  const s = { idleMinutes: 90, roundingMinutes: 15, destination: 'jira' as const, jiraBaseUrl: '', configured: true }
+  let v = buildView(day, {}, s, at(10))
+  assert.deepEqual(v.contexts, [{ label: 'fairmatserver · master', minutes: 60, startTime: '09:00' }])
+  assert.equal(v.entries.length, 0, 'not pushable by itself')
+  assert.equal(v.totalMinutes, 0)
+  assert.match(reportText(v), /Worked on fairmatserver in branch master/)
+  day.assignedCtx['fairmatserver · master'] = 'PLC-7'
+  v = buildView(day, {}, s, at(10))
+  assert.deepEqual(v.contexts, [])
+  assert.deepEqual(v.entries.map((e) => [e.key, e.minutes, e.description, e.contexts]), [
+    ['PLC-7', 60, 'Worked on fairmatserver in branch master', ['fairmatserver · master']]
+  ])
 })
 
 test('the lead time stops at midnight and yesterday is ignored', () => {

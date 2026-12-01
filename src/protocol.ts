@@ -14,6 +14,8 @@ export type EntryView = {
   include: boolean
   description: string
   commits: CommitView[]
+  /** Contexts without a ticket whose time was assigned to this entry. */
+  contexts: string[]
   pushed: { id: string; at: number; destination: string; seconds?: number } | null
 }
 
@@ -21,6 +23,8 @@ export type DayView = {
   date: string
   entries: EntryView[]
   unassigned: CommitView[]
+  /** Time in a workspace with no ticket key (`project · branch`), not pushable until assigned. */
+  contexts: { label: string; minutes: number; startTime: string }[]
   totalMinutes: number
   destination: 'jira' | 'tempo'
   jiraBaseUrl: string
@@ -100,8 +104,8 @@ declare module 'orca' {
       input: { date: string; key: string; minutes?: number; include?: boolean; description?: string; startTime?: string }
       output: DayView
     }
-    /** Gives a commit a ticket key; an empty key removes the assignment. */
-    'day.assign': { input: { date: string; hash: string; key: string }; output: DayView }
+    /** Gives a commit (`hash`) or a context's time (`context`) a ticket key; an empty key removes it. */
+    'day.assign': { input: { date: string; hash?: string; context?: string; key: string }; output: DayView }
     /** What a push of that day would send; sends nothing. */
     'push.preview': {
       input: { date: string }

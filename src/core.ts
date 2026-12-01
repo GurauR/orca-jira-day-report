@@ -3,6 +3,7 @@
 import type { DayView, EntryView } from './protocol'
 
 export const LEAD_MINUTES = 15
+export const MIN_FOCUS_MINUTES = 2
 export const DEFAULT_START = '09:00'
 export const DEFAULT_KEY_PATTERN = '\\b[A-Z][A-Z0-9]+-\\d+\\b'
 
@@ -83,41 +84,70 @@ export function extractKey(rules: KeyRules, ...texts: (string | null | undefined
 }
 
 /**
- * One moment of evidence. `claimsBefore`: the time since the previous point was spent on this
- * point's key (a commit, an agent still working). Otherwise the time since the previous point
- * belongs to the previous key (a focus switch: you were on the old ticket until you switched).
+ * One piece of evidence. `commit`: you worked on its key in the time before it. `focus`: you are on
+ * its key from here on. `agent`: an agent worked on its key from `ts` to `end`, with or without you.
  */
-export type Point = { ts: number; key: string | null; claimsBefore: boolean }
+export type Point =
+  | { ts: number; key: string | null; kind: 'commit' | 'focus' }
+  | { ts: number; key: string | null; kind: 'agent'; end: number }
+
+type Seg = { from: number; to: number; key: string | null; rank: number }
 
 /**
- * Minutes per key. Walks every point of the day in time order and gives each gap to exactly one
- * key, so interleaved tickets never add up past the wall clock. A gap longer than `idleMinutes`
- * counts as a break: only `LEAD_MINUTES` before the next claiming point are counted.
+ * Minutes per key. Every instant of the day has at most one owner, so interleaved tickets never add
+ * up past the wall clock. By rank:
+ * 2. a commit claims the time since the previous human event (commit or focus), or only `lead`
+ *    before it when that was more than `idleMinutes` ago (a break);
+ * 1. otherwise you are on the key of your last human event, until the next one; past `idleMinutes`
+ *    of silence that counts as a break, and only `lead` after a focus switch is kept;
+ * 0. time nobody is present for goes to the agents running then, split evenly between their keys.
+ * `end` closes the last focus (now, for today).
  */
 export function estimate(
   points: Point[],
-  opts: { dayStart: number; idleMinutes: number; leadMinutes?: number },
+  opts: { dayStart: number; idleMinutes: number; leadMinutes?: number; end?: number },
   /** Filled with when each key's first counted time began (ms). */
   firsts?: Map<string | null, number>
 ): Map<string | null, number> {
   const lead = (opts.leadMinutes ?? LEAD_MINUTES) * 60_000
   const idle = opts.idleMinutes * 60_000
-  const sorted = points.filter((p) => p.ts >= opts.dayStart).sort((a, b) => a.ts - b.ts)
+  const human = points
+    .filter((p) => p.kind !== 'agent' && p.ts >= opts.dayStart)
+    .sort((a, b) => a.ts - b.ts)
+  const segs: Seg[] = []
+  human.forEach((p, i) => {
+    const prev = human[i - 1]
+    const next = human[i + 1]
+    if (p.kind === 'commit') {
+      const from = prev && p.ts - prev.ts <= idle ? prev.ts : Math.max(opts.dayStart, p.ts - lead)
+      segs.push({ from, to: p.ts, key: p.key, rank: 2 })
+    }
+    const stop = next ? next.ts : p.kind === 'focus' ? opts.end ?? p.ts : p.ts
+    if (stop - p.ts <= idle) segs.push({ from: p.ts, to: stop, key: p.key, rank: 1 })
+    else if (p.kind === 'focus') segs.push({ from: p.ts, to: Math.min(stop, p.ts + lead), key: p.key, rank: 1 })
+  })
+  for (const a of points) {
+    if (a.kind === 'agent') segs.push({ from: Math.max(a.ts, opts.dayStart), to: Math.min(a.end, opts.end ?? a.end), key: a.key, rank: 0 })
+  }
+
   const out = new Map<string | null, number>()
   const add = (key: string | null, from: number, ms: number): void => {
     if (ms <= 0) return
     out.set(key, (out.get(key) ?? 0) + ms)
     if (firsts && !firsts.has(key)) firsts.set(key, from)
   }
-  let prev: Point | null = null
-  for (const p of sorted) {
-    const gap = prev ? p.ts - prev.ts : Infinity
-    if (prev && gap <= idle) add(p.claimsBefore ? p.key : prev.key, prev.ts, gap)
-    else if (p.claimsBefore) {
-      const ms = Math.min(lead, p.ts - opts.dayStart)
-      add(p.key, p.ts - ms, ms)
+  // ponytail: O(cuts x segs) sweep, fine for a day's MAX_SIGNALS; an interval tree if it ever is not.
+  const cuts = [...new Set(segs.flatMap((s) => [s.from, s.to]))].sort((a, b) => a - b)
+  for (let i = 0; i + 1 < cuts.length; i++) {
+    const [a, b] = [cuts[i], cuts[i + 1]]
+    const here = segs.filter((s) => s.from <= a && s.to >= b)
+    const top = Math.max(...here.map((s) => s.rank))
+    if (top > 0) {
+      add(here.filter((s) => s.rank === top).at(-1)!.key, a, b - a)
+    } else if (here.length) {
+      const keys = [...new Set(here.map((s) => s.key))]
+      for (const k of keys) add(k, a, (b - a) / keys.length)
     }
-    prev = p
   }
   for (const [k, ms] of out) out.set(k, ms / 60_000)
   return out
@@ -154,8 +184,9 @@ export function parseHours(text: string): number | null {
 // ---- stored day --------------------------------------------------------------------------
 
 export type Commit = { hash: string; ts: number; key: string | null; subject: string; repo: string }
-export type Focus = { ts: number; key: string | null }
-export type AgentSpan = { pane: string; ws?: string; key: string | null; start: number; end: number | null }
+/** `ctx`: where you were when there was no ticket key, e.g. `fairmatserver · master`. */
+export type Focus = { ts: number; key: string | null; ctx?: string }
+export type AgentSpan = { pane: string; ws?: string; key: string | null; ctx?: string; start: number; end: number | null }
 export type Edit = { minutes?: number; include?: boolean; description?: string; startTime?: string }
 export type Pushed = { id: string; at: number; destination: string; seconds?: number }
 
@@ -166,30 +197,64 @@ export type DayState = {
   agents: AgentSpan[]
   edits: Record<string, Edit>
   assigned: Record<string, string>
+  /** Context label -> ticket key: that day's time in the context goes to the ticket. */
+  assignedCtx: Record<string, string>
   pushed: Record<string, Pushed>
 }
 
 export function emptyDay(date: string): DayState {
-  return { date, commits: [], focus: [], agents: [], edits: {}, assigned: {}, pushed: {} }
+  return { date, commits: [], focus: [], agents: [], edits: {}, assigned: {}, assignedCtx: {}, pushed: {} }
 }
 
-/** Every point of the day: commits, focus switches, and agent spans as start/tick/end points. */
+/** Estimator key of time in a context without a ticket; never a Jira key. */
+export const CTX = '@'
+
+/** "fairmatserver · master" -> "Worked on fairmatserver in branch master". */
+export function contextSentence(label: string): string {
+  const i = label.lastIndexOf(' · ')
+  return i < 0 ? `Worked on ${label}` : `Worked on ${label.slice(0, i)} in branch ${label.slice(i + 3)}`
+}
+
+/** Every point of the day: commits, focus switches (not mere click-throughs) and agent spans. */
 export function pointsOf(day: DayState, now: number): Point[] {
   const points: Point[] = []
+  // No ticket key: the time goes to the ticket you assigned the context to, or to the context.
+  const keyOf = (key: string | null, ctx?: string): string | null =>
+    key ?? (ctx ? day.assignedCtx[ctx] ?? CTX + ctx : null)
   for (const c of day.commits) {
-    points.push({ ts: c.ts, key: day.assigned[c.hash] ?? c.key, claimsBefore: true })
+    points.push({ ts: c.ts, key: day.assigned[c.hash] ?? c.key, kind: 'commit' })
   }
-  for (const f of day.focus) points.push({ ts: f.ts, key: f.key, claimsBefore: false })
+  // A worktree you only clicked through (left again within MIN_FOCUS_MINUTES) is not work: skip it,
+  // its seconds stay with whatever came before.
+  day.focus.forEach((f, i) => {
+    const next = day.focus[i + 1]
+    if (!next || next.ts - f.ts >= MIN_FOCUS_MINUTES * 60_000) points.push({ ts: f.ts, key: keyOf(f.key, f.ctx), kind: 'focus' })
+  })
   for (const a of day.agents) {
-    // ponytail: a 30 min tick keeps a long agent run under any idle threshold >= 30 min.
-    const end = Math.min(a.end ?? now, now)
-    points.push({ ts: a.start, key: a.key, claimsBefore: false })
-    for (let t = a.start + 30 * 60_000; t < end; t += 30 * 60_000) {
-      points.push({ ts: t, key: a.key, claimsBefore: true })
-    }
-    if (end > a.start) points.push({ ts: end, key: a.key, claimsBefore: true })
+    points.push({ ts: a.start, key: keyOf(a.key, a.ctx), kind: 'agent', end: Math.min(a.end ?? now, now) })
   }
   return points
+}
+
+/**
+ * `estimate` over a stored day: today runs up to now, a past day up to its midnight. A workspace
+ * entered under MIN_FOCUS_MINUTES ago closes the one before but earns nothing yet.
+ */
+export function estimateDay(
+  day: DayState,
+  now: number,
+  idleMinutes: number,
+  firsts?: Map<string | null, number>
+): Map<string | null, number> {
+  const start = dayStart(day.date)
+  const last = day.focus.at(-1)
+  const end =
+    localDate(now) !== day.date
+      ? dayStart(addDays(day.date, 1))
+      : last && now - last.ts < MIN_FOCUS_MINUTES * 60_000
+        ? last.ts
+        : now
+  return estimate(pointsOf(day, now), { dayStart: start, idleMinutes, end }, firsts)
 }
 
 export type ViewSettings = {
@@ -207,10 +272,10 @@ export function buildView(
   now: number
 ): DayView {
   const firsts = new Map<string | null, number>()
-  const est = estimate(pointsOf(day, now), { dayStart: dayStart(day.date), idleMinutes: s.idleMinutes }, firsts)
+  const est = estimateDay(day, now, s.idleMinutes, firsts)
   const keyOf = (c: Commit): string | null => day.assigned[c.hash] ?? c.key
   const keys = new Set<string>()
-  for (const k of est.keys()) if (k) keys.add(k)
+  for (const k of est.keys()) if (k && !k.startsWith(CTX)) keys.add(k)
   for (const c of day.commits) if (keyOf(c)) keys.add(keyOf(c) as string)
   for (const k of Object.keys(day.edits)) keys.add(k)
   for (const k of Object.keys(day.pushed)) keys.add(k)
@@ -221,6 +286,8 @@ export function buildView(
     const subjects = [
       ...new Set(commits.map((c) => c.subject.replace(key, '').replace(/^[\s:\-–|\]\[()]+/, '') || c.subject))
     ]
+    const contexts = Object.keys(day.assignedCtx).filter((l) => day.assignedCtx[l] === key)
+    if (!subjects.length) subjects.push(...contexts.map(contextSentence))
     const estimated = Math.round(est.get(key) ?? 0)
     const edit = day.edits[key] ?? {}
     const sent = day.pushed[key]?.seconds
@@ -235,9 +302,19 @@ export function buildView(
       include: edit.include ?? true,
       description: edit.description ?? subjects.join('; ').slice(0, 1000),
       commits: commits.map((c) => ({ hash: c.hash, ts: c.ts, subject: c.subject, repo: c.repo })),
+      contexts,
       pushed: day.pushed[key] ?? null
     }
   })
+  // Time outside any ticket: shown to fill gaps, pushable only once assigned to a ticket.
+  const outside = [...est]
+    .filter(([k, m]) => k?.startsWith(CTX) && m >= MIN_FOCUS_MINUTES)
+    .map(([k, m]) => ({
+      label: (k as string).slice(CTX.length),
+      minutes: roundMinutes(m, s.roundingMinutes),
+      startTime: quarterClock(firsts.get(k) as number)
+    }))
+    .sort((a, b) => a.startTime.localeCompare(b.startTime))
   const unassigned = day.commits
     .filter((c) => !keyOf(c))
     .sort((a, b) => a.ts - b.ts)
@@ -246,6 +323,7 @@ export function buildView(
     date: day.date,
     entries,
     unassigned,
+    contexts: outside,
     totalMinutes: entries.filter((e) => e.include).reduce((n, e) => n + e.minutes, 0),
     destination: s.destination,
     jiraBaseUrl: s.jiraBaseUrl,
@@ -261,6 +339,7 @@ export function reportText(view: DayView): string {
     lines.push(`${e.key}  ${formatMinutes(e.minutes)}${e.title ? `  ${e.title}` : ''}`)
     if (e.description) lines.push(`  ${e.description}`)
   }
+  for (const c of view.contexts) lines.push(`(no ticket)  ${formatMinutes(c.minutes)}  ${contextSentence(c.label)}`)
   if (view.unassigned.length) lines.push('', `${view.unassigned.length} commit(s) without a ticket`)
   return lines.join('\n')
 }
@@ -320,7 +399,7 @@ export function dueNotifications(o: {
 /** When the first counted work of the day began (ms), or null before any. */
 export function firstActivity(day: DayState, now: number, idleMinutes: number): number | null {
   const firsts = new Map<string | null, number>()
-  estimate(pointsOf(day, now), { dayStart: dayStart(day.date), idleMinutes }, firsts)
+  estimateDay(day, now, idleMinutes, firsts)
   const keyed = [...firsts].filter(([k]) => k !== null).map(([, t]) => t)
   return keyed.length ? Math.min(...keyed) : null
 }

@@ -48,7 +48,7 @@ test('Jira settings: edits survive a recollect, a push happens once, agent work 
     assert.equal(week.jiraSource, 'settings')
     assert.equal(week.logged, null)
     let d = week.days.find((x) => x.date === today)!
-    assert.deepEqual(d.entries.map((e) => [e.key, e.title, e.minutes]), [['AA-1', 'Do it', 15]])
+    assert.deepEqual(d.entries.map((e) => [e.key, e.title, e.minutes]), [['AA-1', 'Do it', 60]])
 
     await worker.request('day.update', { date: today, key: 'aa-1', minutes: 90, description: 'mine' })
     week = await worker.request('week.get', { refresh: true })
@@ -72,10 +72,10 @@ test('Jira settings: edits survive a recollect, a push happens once, agent work 
     assert.equal(net.urls.length, 1, 'never pushed twice')
 
     await worker.emit('agent.status.changed', {
-      workspaceId: null, workspaceListId: 'w2', paneKey: 'p1', state: 'working', receivedAt: now - 20 * 60_000
+      workspaceId: null, workspaceListId: 'w2', paneKey: 'p1', state: 'working', receivedAt: now - 120 * 60_000
     })
     await worker.emit('agent.status.changed', {
-      workspaceId: null, workspaceListId: 'w2', paneKey: 'p1', state: 'done', receivedAt: now - 5 * 60_000
+      workspaceId: null, workspaceListId: 'w2', paneKey: 'p1', state: 'done', receivedAt: now - 105 * 60_000
     })
     // An agent whose "done" never arrives is closed at its workspace's last activity.
     await worker.emit('agent.status.changed', {
@@ -85,8 +85,8 @@ test('Jira settings: edits survive a recollect, a push happens once, agent work 
     const spans = (worker.host.data().storage as any)[`day:${today}`].agents
     assert.equal(spans.find((a: any) => a.pane === 'p2').end, now - 10 * 60_000)
     d = week.days.find((x) => x.date === today)!
-    // 15 min of agent run, plus the 5 min until the focus switch Orca sends on subscribe.
-    assert.equal(d.entries.find((e) => e.key === 'BB-2')?.estimatedMinutes, 20)
+    // p1's 15 min run, before you showed up; p2 ran while you were on AA-1, so it adds nothing.
+    assert.equal(d.entries.find((e) => e.key === 'BB-2')?.estimatedMinutes, 15)
     // A pushed entry keeps showing what was sent, however the estimate grows.
     assert.equal(d.entries.find((e) => e.key === 'AA-1')?.minutes, 90)
 

@@ -19,13 +19,17 @@ You can change the pattern and the project allowlist in Orca Settings.
 
 ### How time is estimated
 
-Every signal of the day goes on one timeline, and each gap between two signals belongs to exactly
-one ticket:
+Every signal of the day goes on one timeline, and each moment belongs to at most one ticket, in
+this order:
 
-- **Commits and agent work** claim the time before them.
-- **Focus switches** give the time before them to the ticket you were on.
-- **Long gaps** count as breaks. A gap longer than the idle threshold (90 min by default) counts
-  only 15 minutes of lead-in before the next commit.
+1. **Commits** claim the time since your previous commit or focus switch.
+2. **You** are on the ticket of your last commit or focus switch until the next one. A worktree you
+   leave within 2 minutes doesn't count.
+3. **Agents** get only the time you aren't present for. Agents running at the same time share it
+   evenly.
+
+**Long gaps** count as breaks. After a silence longer than the idle threshold (90 min by default),
+only 15 minutes are counted: before the next commit, or after the last focus switch.
 - **Rounding** happens at the end. Totals round to 15 minutes by default.
 
 The result is a draft.
@@ -46,6 +50,10 @@ How it reads:
 - **Dashed amber blocks** are suggestions. Each one starts when the work on that ticket began
   that day.
 - **Faint blocks** are suggestions you left out of the push.
+- **Grey dashed blocks** are time in a workspace with no ticket key, for example a chat on
+  `master` ("Worked on fairmatserver in branch master"). They aren't pushed. Click one and give it
+  a ticket: its time joins that ticket's suggestion for the day, which you can undo from the
+  ticket.
 - **Day totals** turn green at your hours per day (8 by default). The red line is the current
   time.
 

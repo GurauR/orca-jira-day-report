@@ -70,7 +70,17 @@ type Titles = Record<string, { id: string; summary: string }>
 const failure = (code: string, message: string): Error => Object.assign(new Error(message), { code })
 
 export default function activate(orca: OrcaWorkerApi): void {
-  const workspaces = new Map<string, { branch: string | null; state?: string; lastActivityAt?: number | null }>()
+  const workspaces = new Map<
+    string,
+    { name: string; project?: string | null; branch: string | null; state?: string; lastActivityAt?: number | null }
+  >()
+  /** `fairmatserver · master`: where time without a ticket key was spent. */
+  const contextOf = (id: string | undefined): string | undefined => {
+    const w = id ? workspaces.get(id) : undefined
+    if (!w) return undefined
+    const project = w.project || w.name
+    return w.branch ? `${project} · ${w.branch.replace(/^refs\/heads\//, '')}` : project
+  }
   const tempoCache = new Map<string, { at: number; logged: LoggedWorklog[] }>()
   const notFound = new Set<string>()
   let orcaConn: { at: number; value: Awaited<ReturnType<typeof orcaJiraConnection>> } | undefined
@@ -285,7 +295,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const { workspaces: rows } = await orca.host.call('workspace.list', { includeStatus: true })
     workspaces.clear()
     for (const w of rows) {
-      workspaces.set(w.id, { branch: w.branch, state: w.status?.state, lastActivityAt: w.status?.lastActivityAt })
+      workspaces.set(w.id, { name: w.name, project: w.project, branch: w.branch, state: w.status?.state, lastActivityAt: w.status?.lastActivityAt })
     }
     return rows
       .filter((w) => w.kind === 'worktree' && w.hostId === 'local')
@@ -401,8 +411,18 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.events.on('workspace.changed', async ({ context }) => {
     const { rules } = await config()
     const key = extractKey(rules, context?.branch)
+    let id = context?.workspaceId
+    if (!key && context && !(id && workspaces.has(id))) {
+      await localWorktrees().catch(() => [])
+      // ponytail: that id is readContext's, not always workspace.list's; else match name and branch.
+      if (!(id && workspaces.has(id))) {
+        id = [...workspaces].find(([, w]) => w.name === context.displayName && w.branch === context.branch)?.[0]
+      }
+    }
+    const ctx = key || !context ? undefined : contextOf(id) ?? (context.displayName || context.branch || undefined)
     await mutate(today(), (day) => {
-      if (day.focus.at(-1)?.key !== key) day.focus.push({ ts: Date.now(), key })
+      const last = day.focus.at(-1)
+      if (last?.key !== key || last?.ctx !== ctx) day.focus.push({ ts: Date.now(), key, ...(ctx ? { ctx } : {}) })
     })
   })
 
@@ -412,6 +432,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!workspaces.has(id)) await localWorktrees().catch(() => [])
     const { rules } = await config()
     const key = extractKey(rules, workspaces.get(id)?.branch)
+    const ctx = key ? undefined : contextOf(id)
     const ts = e.receivedAt
     await mutate(localDate(ts), (day) => {
       const open = day.agents.find((a) => a.pane === e.paneKey && a.end === null)
@@ -420,7 +441,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         const last = day.agents.filter((a) => a.pane === e.paneKey).at(-1)
         // A pane that flips back to working within a minute continues its span.
         if (last && last.key === key && last.end !== null && ts - last.end < 60_000) last.end = null
-        else day.agents.push({ pane: e.paneKey, ws: id, key, start: ts, end: null })
+        else day.agents.push({ pane: e.paneKey, ws: id, key, ...(ctx ? { ctx } : {}), start: ts, end: null })
       } else if (open) {
         open.end = Math.max(ts, open.start)
       }
@@ -488,14 +509,20 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   })
 
-  orca.panels.handle('day.assign', async ({ date, hash, key }) => {
+  orca.panels.handle('day.assign', async ({ date, hash, context, key }) => {
     const d = checkDate(date)
     const k = String(key ?? '').trim().toUpperCase()
     if (k && !KEY_RE.test(k)) throw failure('invalid_params', `"${key}" is not a ticket key.`)
     return mutate(d, (day) => {
+      if (typeof context === 'string') {
+        if (!context || context.length > 500) throw failure('invalid_params', 'Unknown context.')
+        if (k) day.assignedCtx[context] = k
+        else delete day.assignedCtx[context]
+        return
+      }
       if (!day.commits.some((c) => c.hash === hash)) throw failure('invalid_params', 'Unknown commit.')
-      if (k) day.assigned[hash] = k
-      else delete day.assigned[hash]
+      if (k) day.assigned[hash as string] = k
+      else delete day.assigned[hash as string]
     })
   })
 
