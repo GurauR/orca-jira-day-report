@@ -207,13 +207,15 @@ export type DayState = {
   assigned: Record<string, string>
   /** Context label -> ticket key: that day's time in the context goes to the ticket. */
   assignedCtx: Record<string, string>
+  /** When each assignment was made (ms): only time in the context up to then joins the ticket. */
+  assignedCtxAt: Record<string, number>
   /** Entries added by hand: `id` is `KEY#n`; edits and pushes of them are keyed by that id. */
   manual: { id: string; key: string }[]
   pushed: Record<string, Pushed>
 }
 
 export function emptyDay(date: string): DayState {
-  return { date, commits: [], focus: [], agents: [], edits: {}, assigned: {}, assignedCtx: {}, manual: [], pushed: {} }
+  return { date, commits: [], focus: [], agents: [], edits: {}, assigned: {}, assignedCtx: {}, assignedCtxAt: {}, manual: [], pushed: {} }
 }
 
 /** Estimator key of time in a context without a ticket; never a Jira key. */
@@ -229,8 +231,14 @@ export function contextSentence(label: string): string {
 export function pointsOf(day: DayState, now: number): Point[] {
   const points: Point[] = []
   // No ticket key: the time goes to the ticket you assigned the context to, or to the context.
-  const keyOf = (key: string | null, ctx?: string): string | null =>
-    key ?? (ctx ? day.assignedCtx[ctx] ?? CTX + ctx : null)
+  // An assignment covers what started before it was made; one without a time (stored before that
+  // was kept) covers the whole day.
+  // ponytail: judged by where a span starts, so one running across the click stays with the ticket.
+  const keyOf = (key: string | null, ctx: string | undefined, ts: number): string | null => {
+    if (key || !ctx) return key
+    const to = day.assignedCtx[ctx]
+    return to && ts <= (day.assignedCtxAt?.[ctx] ?? Infinity) ? to : CTX + ctx
+  }
   for (const c of day.commits) {
     points.push({ ts: c.ts, key: day.assigned[c.hash] ?? c.key, kind: 'commit' })
   }
@@ -238,10 +246,10 @@ export function pointsOf(day: DayState, now: number): Point[] {
   // its seconds stay with whatever came before.
   day.focus.forEach((f, i) => {
     const next = day.focus[i + 1]
-    if (!next || next.ts - f.ts >= MIN_FOCUS_MINUTES * 60_000) points.push({ ts: f.ts, key: keyOf(f.key, f.ctx), kind: 'focus' })
+    if (!next || next.ts - f.ts >= MIN_FOCUS_MINUTES * 60_000) points.push({ ts: f.ts, key: keyOf(f.key, f.ctx, f.ts), kind: 'focus' })
   })
   for (const a of day.agents) {
-    points.push({ ts: a.start, key: keyOf(a.key, a.ctx), kind: 'agent', end: Math.min(a.end ?? now, now) })
+    points.push({ ts: a.start, key: keyOf(a.key, a.ctx, a.start), kind: 'agent', end: Math.min(a.end ?? now, now) })
   }
   return points
 }

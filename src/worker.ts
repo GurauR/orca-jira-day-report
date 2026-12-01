@@ -557,8 +557,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     return mutate(d, (day) => {
       if (typeof context === 'string') {
         if (!context || context.length > 500) throw failure('invalid_params', 'Unknown context.')
-        if (k) day.assignedCtx[context] = k
-        else delete day.assignedCtx[context]
+        day.assignedCtxAt ??= {}
+        if (k) {
+          day.assignedCtx[context] = k
+          day.assignedCtxAt[context] = Date.now()
+        } else {
+          delete day.assignedCtx[context]
+          delete day.assignedCtxAt[context]
+        }
         return
       }
       if (!day.commits.some((c) => c.hash === hash)) throw failure('invalid_params', 'Unknown commit.')

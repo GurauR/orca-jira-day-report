@@ -127,6 +127,21 @@ test('time in a workspace without a ticket is shown, and joins the ticket it is 
   ])
 })
 
+test('assigning a context only covers the time before the assignment', () => {
+  const day = emptyDay(DAY)
+  const ctx = 'fairmatserver · master'
+  day.focus = [
+    { ts: at(9), key: null, ctx },
+    { ts: at(10), key: 'A-1' },
+    { ts: at(11), key: null, ctx }
+  ]
+  day.assignedCtx[ctx] = 'PLC-7'
+  day.assignedCtxAt[ctx] = at(10, 30)
+  const v = buildView(day, {}, { idleMinutes: 90, roundingMinutes: 15, destination: 'jira', jiraBaseUrl: '', configured: true }, at(12))
+  assert.deepEqual(v.entries.map((e) => [e.key, e.estimatedMinutes]).sort(), [['A-1', 60], ['PLC-7', 60]])
+  assert.deepEqual(v.contexts, [{ label: ctx, minutes: 60, startTime: '11:00' }], 'later time stays visible')
+})
+
 test('the lead time stops at midnight and yesterday is ignored', () => {
   const est = estimate([commit(START - 60_000, 'A-1'), commit(at(0, 5), 'A-1')], opts)
   assert.equal(est.get('A-1'), 5)
