@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+- Adds worklogs by hand: hover an empty slot of the calendar to see a ghost block, click it or
+  drag over a period, and fill in ticket, start, hours and description in a sheet from the
+  bottom. Review and push it like any suggestion.
+- A ticket can have several worklogs in a day; added ones can be removed before they are pushed.
+- A button in the sidebar opens the full-width calendar tab. It creates `Jira Day Report.jdr-week`
+  in the focused workspace and needs the new `workspace:write` permission.
+
 ## 0.1.0 (unreleased)
 
 - Collects today's own commits in local Orca worktrees, the focused workspace and agent activity.
