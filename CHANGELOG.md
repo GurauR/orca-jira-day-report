@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0
+
+- Narrow calendar: each day tab shows its logged hours, and the day header no longer repeats
+  the date. The help line moves to a tooltip on the legend.
+- Blocks shorter than 45 minutes use one line, so 30 minute blocks are no longer clipped; tall
+  blocks wrap their description.
+- The Push button shows the suggested hours (`Push 2h`) instead of a separate pill.
+- Blocks stay clear of the scrollbar, and day headers stay aligned with their columns.
+
 ## 0.3.0
 
 - Adds worklogs by hand: hover an empty slot of the calendar to see a ghost block, click it or
