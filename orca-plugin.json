@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "jira-day-report",
   "name": "Jira Day Report",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Tracks which tickets you worked on from your Orca worktrees (git commits, focused workspace, agent activity) and shows them in a week calendar next to what is already logged, then posts them as worklogs, for Jira and Tempo.",
   "license": "MIT",
   "engines": {
