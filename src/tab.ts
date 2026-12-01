@@ -3,5 +3,5 @@
 // it only after the first draw, which is also what tells Orca the tab is ready.
 import { mountCalendar } from './calendar'
 
-await mountCalendar(document.body)
+await mountCalendar(document.body, true)
 void orca.document?.get()

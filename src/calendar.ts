@@ -21,11 +21,12 @@ type Block = {
 }
 
 type Drawer =
-  | { kind: 'entry'; date: string; key: string }
+  | { kind: 'entry'; date: string; id: string }
   | { kind: 'logged'; id: string }
   | { kind: 'context'; date: string; label: string }
   | { kind: 'day'; date: string }
-  | { kind: 'push'; date: string; key?: string; destination: string; worklogs: PlannedWorklog[] }
+  | { kind: 'new'; date: string; start: number; minutes: number }
+  | { kind: 'push'; date: string; id?: string; destination: string; worklogs: PlannedWorklog[] }
   | { kind: 'setup' }
 
 const PPM = 1 // pixels per minute: an hour is 60px
@@ -84,6 +85,8 @@ label { display: block; color: var(--dim); margin: 8px 0 2px; }
 .block.sugg { background: color-mix(in srgb, var(--amber) 10%, var(--bg)); border: 1.5px dashed var(--amber); }
 .block.off { background: transparent; border: 1px dashed var(--line); opacity: .55; }
 .block.ctx { background: color-mix(in srgb, var(--dim) 8%, var(--bg)); border: 1px dashed var(--dim); }
+.block.ghost { background: color-mix(in srgb, var(--blue) 12%, transparent); border: 1.5px dashed var(--blue); color: var(--blue); pointer-events: none; z-index: 1; cursor: default; }
+.col { cursor: cell; }
 .block.pending { outline: 2px solid var(--amber); }
 .block.editable { cursor: grab; }
 .block .k { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -96,6 +99,7 @@ label { display: block; color: var(--dim); margin: 8px 0 2px; }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; margin-right: 4px; }
 .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(380px, 100%); background: var(--bg); border-left: 1px solid var(--line);
   box-shadow: -8px 0 24px rgba(0,0,0,.25); z-index: 10; display: flex; flex-direction: column; }
+.drawer.sheet { top: auto; left: 0; width: auto; max-height: 60%; border-left: 0; border-top: 1px solid var(--line); box-shadow: 0 -8px 24px rgba(0,0,0,.25); }
 .drawer .head { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); font-weight: 600; }
 .drawer .body { padding: 6px 12px 16px; overflow: auto; flex: 1; }
 .drawer h3 { margin: 14px 0 4px; font-size: 12px; }
@@ -154,7 +158,7 @@ function blocksOf(w: WeekView, day: DayView): Block[] {
   for (const e of day.entries) {
     if (e.pushed && w.logged) continue // already in Tempo, drawn above
     const kind = e.pushed ? 'logged' : e.include && e.minutes > 0 ? 'sugg' : 'off'
-    out.push({ id: `e:${e.key}`, kind, editable: !e.pushed, date: day.date, key: e.key, title: e.title, start: toMin(e.startTime), minutes: Math.max(e.minutes, 15), entry: e })
+    out.push({ id: `e:${e.id}`, kind, editable: !e.pushed, date: day.date, key: e.key, title: e.title, start: toMin(e.startTime), minutes: Math.max(e.minutes, 15), entry: e })
   }
   for (const c of day.contexts) {
     out.push({ id: `c:${c.label}`, kind: 'ctx', editable: false, date: day.date, key: c.label, title: 'No ticket: click to assign one', start: toMin(c.startTime), minutes: Math.max(c.minutes, 15), context: c.label })
@@ -163,7 +167,7 @@ function blocksOf(w: WeekView, day: DayView): Block[] {
 }
 
 /** Resolves once the first week is drawn. */
-export function mountCalendar(root: HTMLElement): Promise<void> {
+export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
   document.head.append(h('style', {}, CSS))
   const plugin = orca.plugin
 
@@ -172,7 +176,7 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
   let shown: string | null = null
   let selected: string | null = null
   let drawer: Drawer | null = null
-  let message: { tone: 'danger' | 'success' | 'warning'; text: string } | null = null
+  let message: { tone: 'danger' | 'success' | 'warning' | 'info'; text: string } | null = null
   let pending: { id: string; date: string; key: string | null; startTime: string; minutes: number } | null = null
   let confirmDelete = false
   let confirmAll = false
@@ -180,7 +184,7 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
   let busy = false
   let scrollTop: number | null = null
 
-  const say = (tone: 'danger' | 'success' | 'warning', text: string): void => {
+  const say = (tone: 'danger' | 'success' | 'warning' | 'info', text: string): void => {
     message = { tone, text }
     render()
   }
@@ -253,14 +257,14 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
           ? { kind: 'logged', id: b.logged.id }
           : b.context
             ? { kind: 'context', date: b.date, label: b.context }
-            : { kind: 'entry', date: b.date, key: b.key as string }
+            : { kind: 'entry', date: b.date, id: b.entry!.id }
         confirmDelete = false
         render()
         return
       }
       if (!b.editable || (start === b.start && minutes === b.minutes)) return render()
       if (b.entry) {
-        void act(() => plugin.request('day.update', { date: b.date, key: b.entry!.key, startTime: fromMin(start), minutes }))
+        void act(() => plugin.request('day.update', { date: b.date, id: b.entry!.id, startTime: fromMin(start), minutes }))
       } else if (b.logged) {
         // Tempo is real data: the move waits for a confirmation.
         pending = { id: b.logged.id, date: b.date, key: b.key, startTime: fromMin(start), minutes }
@@ -294,6 +298,7 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
       h('span', { class: `pill ${goal && logged >= goal ? 'ok' : ''}`, title: 'Logged this week' }, `${hrs(logged)} / ${hrs(goal)}`),
       sugg ? h('span', { class: 'pill', title: 'Suggested, not pushed' }, `+${hrs(sugg)}`) : null,
       sugg ? pushAll(w) : null,
+      inTab ? null : h('button', { class: 'ghost', title: 'Open full width', onClick: () => void act(() => plugin.request('view.open')) }, '⤢'),
       h('button', { class: 'ghost', title: weekend ? 'Hide the weekend' : 'Show the weekend', onClick: () => { weekend = !weekend; render() } }, weekend ? '7d' : '5d'),
       h('button', { class: 'ghost', title: 'Re-read git and Tempo', disabled: busy, onClick: () => void load(true) }, '↻'),
       h('button', { class: 'ghost', title: 'Setup', onClick: () => { drawer = { kind: 'setup' }; render() } }, '⚙')
@@ -401,6 +406,39 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
         el.addEventListener('pointerdown', (ev) => onPointerDown(ev, b, el, first))
         col.append(el)
       }
+      // Empty slot: hover shows a ghost, click adds a 30 min worklog there, drag picks the period.
+      const ghost = h('div', { class: 'block ghost', style: 'display: none' })
+      col.append(ghost)
+      const at = (ev: PointerEvent): number => Math.max(0, Math.min(24 * 60, first + (ev.clientY - col.getBoundingClientRect().top) / PPM))
+      const floor = (m: number): number => Math.floor(m / 15) * 15
+      const show = (s: number, e: number): void => {
+        ghost.style.cssText = `top: ${(s - first) * PPM}px; height: ${(e - s) * PPM - 2}px; left: 2px; right: 2px`
+        ghost.textContent = `${fromMin(s)}–${fromMin(e)} · ${hrs(e - s)}`
+      }
+      let from: number | null = null
+      col.addEventListener('pointermove', (ev) => {
+        if ((ev.target as HTMLElement).closest('.block:not(.ghost)') && from === null) return void (ghost.style.display = 'none')
+        const m = at(ev)
+        if (from === null) show(floor(m), floor(m) + 30)
+        else show(Math.min(floor(from), floor(m)), Math.max(floor(from) + 15, floor(m) + 15))
+      })
+      col.addEventListener('pointerleave', () => { if (from === null) ghost.style.display = 'none' })
+      col.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0 || (ev.target as HTMLElement).closest('.block:not(.ghost)')) return
+        from = at(ev)
+        col.setPointerCapture(ev.pointerId)
+      })
+      col.addEventListener('pointerup', (ev) => {
+        if (from === null) return
+        const a = floor(from)
+        const b = floor(at(ev))
+        from = null
+        const s = Math.min(a, b)
+        const len = a === b ? 30 : Math.abs(b - a) + 15
+        drawer = { kind: 'new', date: d.date, start: Math.min(s, 23 * 60), minutes: len }
+        render()
+      })
+      col.addEventListener('pointercancel', () => { from = null; ghost.style.display = 'none' })
       grid.append(col)
     }
     if (!all.length) {
@@ -430,7 +468,7 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
       h('span', {}, h('span', { class: 'sw', style: 'background: color-mix(in srgb, #3b82f6 45%, transparent)' }), w.logged ? 'In Tempo' : 'Pushed'),
       h('span', {}, h('span', { class: 'sw', style: 'border: 1.5px dashed #f59e0b' }), 'Suggested'),
       h('span', {}, h('span', { class: 'sw', style: 'border: 1px dashed currentColor; opacity: .5' }), 'Left out'),
-      h('span', { class: 'muted' }, 'Drag to move, drag the bottom edge to resize, click to edit.')
+      h('span', { class: 'muted' }, 'Click or drag over an empty slot to add a worklog, drag a block to move, drag the bottom edge to resize, click to edit.')
     )
   }
 
@@ -446,11 +484,11 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
   const keyLink = (w: WeekView, key: string | null): Kid =>
     key && w.jiraBaseUrl ? h('span', { class: 'link', onClick: () => open(`${w.jiraBaseUrl}/browse/${key}`) }, key) : key ?? 'Unknown issue'
 
-  function entryDrawer(w: WeekView, date: string, key: string): HTMLElement | null {
-    const e = w.days.find((d) => d.date === date)?.entries.find((x) => x.key === key)
+  function entryDrawer(w: WeekView, date: string, id: string): HTMLElement | null {
+    const e = w.days.find((d) => d.date === date)?.entries.find((x) => x.id === id)
     if (!e) return null
     const update = (input: { startTime?: string; minutes?: number; include?: boolean; description?: string }) =>
-      void act(() => plugin.request('day.update', { date, key, ...input }))
+      void act(() => plugin.request('day.update', { date, id, ...input }))
     const hours = h('input', { value: String(Math.round((e.minutes / 60) * 100) / 100), disabled: Boolean(e.pushed) })
     hours.addEventListener('change', () => {
       const m = parseHours(hours.value)
@@ -475,7 +513,35 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
       ))),
       e.commits.length ? h('h3', {}, `${e.commits.length} commit(s)`) : null,
       ...e.commits.map((c) => h('div', { class: 'item' }, `${clock(c.ts)} ${c.subject}`, h('div', { class: 'muted' }, c.repo))),
-      h('div', { class: 'actions' }, h('button', { class: 'primary', disabled: busy || !w.configured, onClick: () => void review(date, key) }, 'Review and push this entry'))
+      h('div', { class: 'actions' }, h('button', { class: 'primary', disabled: busy || !w.configured, onClick: () => void review(date, id) }, 'Review and push this entry'),
+      id.includes('#') && !e.pushed ? h('button', { disabled: busy, onClick: () => { drawer = null; void act(() => plugin.request('day.remove', { date, id })) } }, 'Remove') : null)
+    )
+  }
+
+  function newDrawer(date: string, startMin: number, len: number): HTMLElement {
+    const key = h('input', { placeholder: 'ABC-123' })
+    const start = h('input', { type: 'time', step: 900, value: fromMin(startMin) })
+    const hours = h('input', { value: String(Math.round((len / 60) * 100) / 100) })
+    const desc = h('textarea', { rows: 2 })
+    const add = (): void => {
+      const minutes = parseHours(hours.value)
+      if (minutes === null || minutes <= 0) return say('danger', 'Hours: use 1.5, 1,5 or 1:30.')
+      const k = key.value.trim().toUpperCase()
+      void act(async () => {
+        const day = await plugin.request('day.add', { date, key: k, startTime: start.value.slice(0, 5), minutes, description: desc.value })
+        // The new entry is the manual one of this ticket with the highest number.
+        const mine = day.entries.filter((e) => e.key === k && e.id.includes('#')).map((e) => e.id)
+        drawer = { kind: 'entry', date, id: mine.sort((x, y) => Number(x.split('#')[1]) - Number(y.split('#')[1])).at(-1) as string }
+      })
+    }
+    key.addEventListener('keydown', (ev) => ev.key === 'Enter' && add())
+    return shell(
+      `New worklog · ${longDay(date)}`,
+      h('div', { class: 'muted' }, 'Adds an entry to this day. Review and push it to Tempo from the next screen.'),
+      h('label', {}, 'Ticket'), key,
+      h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Start'), start), h('div', {}, h('label', {}, 'Hours'), hours)),
+      h('label', {}, 'Description'), desc,
+      h('div', { class: 'actions' }, h('button', { class: 'primary', disabled: busy, onClick: add }, 'Add'))
     )
   }
 
@@ -557,13 +623,13 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
     )
   }
 
-  async function review(date: string, key?: string): Promise<void> {
+  async function review(date: string, id?: string): Promise<void> {
     busy = true
     render()
     try {
-      const p = await plugin.request('push.preview', { date, key }, { timeoutMs: 60_000 })
+      const p = await plugin.request('push.preview', { date, id }, { timeoutMs: 60_000 })
       if (!p.worklogs.length) message = { tone: 'warning', text: 'Nothing to push.' }
-      else drawer = { kind: 'push', date, key, destination: p.destination, worklogs: p.worklogs }
+      else drawer = { kind: 'push', date, id, destination: p.destination, worklogs: p.worklogs }
     } catch (err) {
       message = { tone: 'danger', text: errText(err) }
     }
@@ -582,7 +648,7 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
       h('div', { class: 'actions' },
         h('button', {
           class: 'primary', disabled: busy, onClick: () => void act(async () => {
-            const { results } = await plugin.request('push.commit', { date: d.date, key: d.key }, { timeoutMs: 120_000 })
+            const { results } = await plugin.request('push.commit', { date: d.date, id: d.id }, { timeoutMs: 120_000 })
             drawer = null
             const bad = results.filter((r) => !r.ok)
             if (bad.length) throw new Error(`${results.length - bad.length} pushed, ${bad.length} failed:\n${bad.map((r) => `${r.key}: ${r.error}`).join('\n')}`)
@@ -683,10 +749,15 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
   function drawerView(w: WeekView): HTMLElement | null {
     if (!drawer) return null
     switch (drawer.kind) {
-      case 'entry': return entryDrawer(w, drawer.date, drawer.key)
+      case 'entry': return entryDrawer(w, drawer.date, drawer.id)
       case 'logged': return loggedDrawer(w, drawer.id)
       case 'context': return contextDrawer(w, drawer.date, drawer.label)
       case 'day': return dayDrawer(w, drawer.date)
+      case 'new': {
+        const el = newDrawer(drawer.date, drawer.start, drawer.minutes)
+        el.classList.add('sheet') // from the bottom: the calendar stays visible
+        return el
+      }
       case 'push': return pushDrawer(drawer)
       case 'setup': return status ? setupDrawer(status) : null
     }

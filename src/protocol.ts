@@ -3,6 +3,8 @@
 export type CommitView = { hash: string; ts: number; subject: string; repo: string }
 
 export type EntryView = {
+  /** The ticket key, or `KEY#n` for an entry added by hand: a ticket can have several per day. */
+  id: string
   key: string
   title: string | null
   /** Raw estimate, before rounding and edits. */
@@ -66,6 +68,7 @@ export type WeekView = {
 }
 
 export type PlannedWorklog = {
+  id: string
   key: string
   date: string
   startTime: string
@@ -99,20 +102,24 @@ declare module 'orca' {
   interface PluginRequests {
     /** A week (default: this one); `refresh` re-reads git for it and Tempo. */
     'week.get': { input: { start?: string; refresh?: boolean } | undefined; output: WeekView }
-    /** Edits one entry of a day (any key, also one not detected). */
+    /** Edits one entry of a day by `id` (a ticket key, also one not detected, or a manual entry id). */
     'day.update': {
-      input: { date: string; key: string; minutes?: number; include?: boolean; description?: string; startTime?: string }
+      input: { date: string; id: string; minutes?: number; include?: boolean; description?: string; startTime?: string }
       output: DayView
     }
+    /** Adds an entry by hand: the same ticket can have several in a day. */
+    'day.add': { input: { date: string; key: string; startTime: string; minutes: number; description?: string }; output: DayView }
+    /** Removes a manual entry that was not pushed yet. */
+    'day.remove': { input: { date: string; id: string }; output: DayView }
     /** Gives a commit (`hash`) or a context's time (`context`) a ticket key; an empty key removes it. */
     'day.assign': { input: { date: string; hash?: string; context?: string; key: string }; output: DayView }
     /** What a push of that day would send; sends nothing. */
     'push.preview': {
-      input: { date: string; key?: string }
+      input: { date: string; id?: string }
       output: { destination: 'jira' | 'tempo'; worklogs: PlannedWorklog[] }
     }
-    /** Sends that day's worklogs (only the entry `key` if given); an entry already pushed is never sent again. */
-    'push.commit': { input: { date: string; key?: string }; output: { results: PushResult[]; day: DayView } }
+    /** Sends that day's worklogs (only the entry `id` if given); an entry already pushed is never sent again. */
+    'push.commit': { input: { date: string; id?: string }; output: { results: PushResult[]; day: DayView } }
     /** Changes a worklog already in Tempo (time, length, description). */
     'logged.update': {
       input: { id: string; startTime?: string; minutes?: number; description?: string }
@@ -120,6 +127,8 @@ declare module 'orca' {
     }
     /** Deletes a worklog from Tempo. */
     'logged.delete': { input: { id: string }; output: { ok: true } }
+    /** Opens the full-width calendar tab (creates `Jira Day Report.jdr-week` in the focused workspace). */
+    'view.open': { output: { ok: true } }
     /** Clears today's alert from the status bar and the calendar. */
     'alert.dismiss': { output: { ok: true } }
     /** Shows a test notification; `delivered` is what Orca reports. */

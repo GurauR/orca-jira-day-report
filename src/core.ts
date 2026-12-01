@@ -199,11 +199,13 @@ export type DayState = {
   assigned: Record<string, string>
   /** Context label -> ticket key: that day's time in the context goes to the ticket. */
   assignedCtx: Record<string, string>
+  /** Entries added by hand: `id` is `KEY#n`; edits and pushes of them are keyed by that id. */
+  manual: { id: string; key: string }[]
   pushed: Record<string, Pushed>
 }
 
 export function emptyDay(date: string): DayState {
-  return { date, commits: [], focus: [], agents: [], edits: {}, assigned: {}, assignedCtx: {}, pushed: {} }
+  return { date, commits: [], focus: [], agents: [], edits: {}, assigned: {}, assignedCtx: {}, manual: [], pushed: {} }
 }
 
 /** Estimator key of time in a context without a ticket; never a Jira key. */
@@ -277,35 +279,41 @@ export function buildView(
   const keys = new Set<string>()
   for (const k of est.keys()) if (k && !k.startsWith(CTX)) keys.add(k)
   for (const c of day.commits) if (keyOf(c)) keys.add(keyOf(c) as string)
-  for (const k of Object.keys(day.edits)) keys.add(k)
-  for (const k of Object.keys(day.pushed)) keys.add(k)
+  // Manual entries (`KEY#n`) are added below, not here.
+  for (const k of Object.keys(day.edits)) if (!k.includes('#')) keys.add(k)
+  for (const k of Object.keys(day.pushed)) if (!k.includes('#')) keys.add(k)
 
-  const entries: EntryView[] = [...keys].sort().map((key) => {
-    const commits = day.commits.filter((c) => keyOf(c) === key).sort((a, b) => a.ts - b.ts)
+  const entryOf = (id: string, key: string, manual: boolean): EntryView => {
+    const commits = manual ? [] : day.commits.filter((c) => keyOf(c) === key).sort((a, b) => a.ts - b.ts)
     // "ABC-1: fix x" -> "fix x": the worklog already sits on ABC-1.
     const subjects = [
       ...new Set(commits.map((c) => c.subject.replace(key, '').replace(/^[\s:\-–|\]\[()]+/, '') || c.subject))
     ]
-    const contexts = Object.keys(day.assignedCtx).filter((l) => day.assignedCtx[l] === key)
+    const contexts = manual ? [] : Object.keys(day.assignedCtx).filter((l) => day.assignedCtx[l] === key)
     if (!subjects.length) subjects.push(...contexts.map(contextSentence))
-    const estimated = Math.round(est.get(key) ?? 0)
-    const edit = day.edits[key] ?? {}
-    const sent = day.pushed[key]?.seconds
+    const estimated = manual ? 0 : Math.round(est.get(key) ?? 0)
+    const edit = day.edits[id] ?? {}
+    const sent = day.pushed[id]?.seconds
     return {
+      id,
       key,
       title: titles[key]?.summary ?? null,
       estimatedMinutes: estimated,
       // A pushed entry shows what was logged, not the estimate that kept growing after.
       minutes: sent !== undefined ? sent / 60 : edit.minutes ?? roundMinutes(estimated, s.roundingMinutes),
       // Where the block sits on the calendar: when the work began, on the quarter hour.
-      startTime: edit.startTime ?? (firsts.has(key) ? quarterClock(firsts.get(key) as number) : DEFAULT_START),
+      startTime: edit.startTime ?? (!manual && firsts.has(key) ? quarterClock(firsts.get(key) as number) : DEFAULT_START),
       include: edit.include ?? true,
       description: edit.description ?? subjects.join('; ').slice(0, 1000),
       commits: commits.map((c) => ({ hash: c.hash, ts: c.ts, subject: c.subject, repo: c.repo })),
       contexts,
-      pushed: day.pushed[key] ?? null
+      pushed: day.pushed[id] ?? null
     }
-  })
+  }
+  const entries: EntryView[] = [
+    ...[...keys].sort().map((k) => entryOf(k, k, false)),
+    ...day.manual.map((m) => entryOf(m.id, m.key, true))
+  ]
   // Time outside any ticket: shown to fill gaps, pushable only once assigned to a ticket.
   const outside = [...est]
     .filter(([k, m]) => k?.startsWith(CTX) && m >= MIN_FOCUS_MINUTES)
@@ -348,10 +356,10 @@ export function reportText(view: DayView): string {
 export function planWorklogs(
   view: DayView,
   only?: string
-): { key: string; date: string; startTime: string; seconds: number; description: string }[] {
+): { id: string; key: string; date: string; startTime: string; seconds: number; description: string }[] {
   return view.entries
-    .filter((e) => e.include && !e.pushed && e.minutes > 0 && (!only || e.key === only))
-    .map((e) => ({ key: e.key, date: view.date, startTime: e.startTime, seconds: e.minutes * 60, description: e.description }))
+    .filter((e) => e.include && !e.pushed && e.minutes > 0 && (!only || e.id === only))
+    .map((e) => ({ id: e.id, key: e.key, date: view.date, startTime: e.startTime, seconds: e.minutes * 60, description: e.description }))
 }
 
 /** `reminder` holds the reminder time it was shown for, so a changed time fires again. */

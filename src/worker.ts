@@ -3,6 +3,8 @@
 // panel and pushes worklogs on request. A save restarts it and drops memory, so everything that
 // must last lives in storage.
 import type { OrcaWorkerApi } from 'orca/worker'
+import { access, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import {
   addDays,
   buildView,
@@ -491,21 +493,53 @@ export default function activate(orca: OrcaWorkerApi): void {
     } satisfies WeekView
   })
 
-  orca.panels.handle('day.update', async ({ date, key, minutes, include, description, startTime }) => {
+  const entryId = (raw: unknown): string => {
+    const id = String(raw ?? '').trim().toUpperCase()
+    if (!/^[A-Z][A-Z0-9]+-\d+(#\d+)?$/.test(id)) throw failure('invalid_params', `"${raw}" is not a ticket key.`)
+    return id
+  }
+
+  orca.panels.handle('day.update', async ({ date, id: rawId, minutes, include, description, startTime }) => {
     const d = checkDate(date)
-    const k = String(key ?? '').trim().toUpperCase()
-    if (!KEY_RE.test(k)) throw failure('invalid_params', `"${key}" is not a ticket key.`)
+    const id = entryId(rawId)
     if (minutes !== undefined && !(Number.isInteger(minutes) && minutes >= 0 && minutes <= 1440)) {
       throw failure('invalid_params', 'Minutes must be a whole number from 0 to 1440.')
     }
     if (startTime !== undefined && !TIME_RE.test(startTime)) throw failure('invalid_params', 'Start must be HH:mm.')
     return mutate(d, (day) => {
-      const edit = { ...day.edits[k] }
+      if (id.includes('#') && !day.manual.some((m) => m.id === id)) throw failure('invalid_params', 'Unknown entry.')
+      const edit = { ...day.edits[id] }
       if (startTime !== undefined) edit.startTime = startTime
       if (minutes !== undefined) edit.minutes = minutes
       if (include !== undefined) edit.include = Boolean(include)
       if (description !== undefined) edit.description = String(description).slice(0, 4000)
-      day.edits[k] = edit
+      day.edits[id] = edit
+    })
+  })
+
+  orca.panels.handle('day.add', async ({ date, key, startTime, minutes, description }) => {
+    const d = checkDate(date)
+    const k = String(key ?? '').trim().toUpperCase()
+    if (!KEY_RE.test(k)) throw failure('invalid_params', `"${key}" is not a ticket key.`)
+    if (!TIME_RE.test(startTime)) throw failure('invalid_params', 'Start must be HH:mm.')
+    if (!(Number.isInteger(minutes) && minutes > 0 && minutes <= 1440)) {
+      throw failure('invalid_params', 'Minutes must be a whole number from 1 to 1440.')
+    }
+    return mutate(d, (day) => {
+      const n = Math.max(0, ...day.manual.filter((m) => m.key === k).map((m) => Number(m.id.split('#')[1]))) + 1
+      const id = `${k}#${n}`
+      day.manual.push({ id, key: k })
+      day.edits[id] = { startTime, minutes, include: true, description: String(description ?? '').slice(0, 4000) }
+    })
+  })
+
+  orca.panels.handle('day.remove', async ({ date, id: rawId }) => {
+    const d = checkDate(date)
+    const id = entryId(rawId)
+    return mutate(d, (day) => {
+      if (day.pushed[id]) throw failure('invalid_params', 'That entry was already pushed.')
+      day.manual = day.manual.filter((m) => m.id !== id)
+      delete day.edits[id]
     })
   })
 
@@ -550,19 +584,19 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   }
 
-  orca.panels.handle('push.preview', async ({ date, key }) => {
+  orca.panels.handle('push.preview', async ({ date, id }) => {
     const c = await config()
-    return { destination: c.destination, worklogs: await plan(c, await jiraAccess(c), checkDate(date), key) }
+    return { destination: c.destination, worklogs: await plan(c, await jiraAccess(c), checkDate(date), id) }
   })
 
-  orca.panels.handle('push.commit', async ({ date, key }) => {
+  orca.panels.handle('push.commit', async ({ date, id: only }) => {
     const d = checkDate(date)
     if (pushing) throw failure('conflict', 'A push is already running.')
     pushing = true
     try {
       const c = await config()
       const j = await jiraAccess(c)
-      const worklogs = await plan(c, j, d, key)
+      const worklogs = await plan(c, j, d, only)
       const send =
         c.destination === 'jira'
           ? (w: PlannedWorklog) => (j!.rest as NonNullable<Jira['rest']>).addWorklog(w)
@@ -576,7 +610,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           const id = await send(w)
           // Recorded one by one: a later failure never loses an earlier success.
           await mutate(w.date, (day) => {
-            day.pushed[w.key] = { id, at: Date.now(), destination: c.destination, seconds: w.seconds }
+            day.pushed[w.id] = { id, at: Date.now(), destination: c.destination, seconds: w.seconds }
           })
           results.push({ key: w.key, ok: true, id })
         } catch (err) {
@@ -669,6 +703,21 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.commands.register('dismissReminder', async () => {
     await dismissAlert()
     return 'Reminder dismissed.'
+  })
+
+  // The calendar tab is an editor for a `.jdr-week` file, and Orca opens files of a workspace:
+  // use the focused workspace (or the first local one), creating the empty file there once.
+  orca.panels.handle('view.open', async () => {
+    const { workspaces: rows } = await orca.host.call('workspace.list')
+    const focused = (await orca.host.call('workspace.readContext').catch(() => null))?.workspaceId
+    const ws = rows.find((w) => w.id === focused && w.hostId === 'local') ?? rows.find((w) => w.hostId === 'local')
+    if (!ws) throw failure('invalid_params', 'No local workspace to open the calendar in.')
+    const file = 'Jira Day Report.jdr-week'
+    const path = join(ws.path, file)
+    await access(path).catch(() => writeFile(path, ''))
+    // Orca wants the path relative to the workspace root.
+    await orca.host.call('editor.open', { workspaceId: ws.id, path: file })
+    return { ok: true as const }
   })
 
   orca.panels.handle('alert.dismiss', async () => {

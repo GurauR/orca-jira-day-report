@@ -50,14 +50,14 @@ test('Jira settings: edits survive a recollect, a push happens once, agent work 
     let d = week.days.find((x) => x.date === today)!
     assert.deepEqual(d.entries.map((e) => [e.key, e.title, e.minutes]), [['AA-1', 'Do it', 60]])
 
-    await worker.request('day.update', { date: today, key: 'aa-1', minutes: 90, description: 'mine' })
+    await worker.request('day.update', { date: today, id: 'aa-1', minutes: 90, description: 'mine' })
     week = await worker.request('week.get', { refresh: true })
     d = week.days.find((x) => x.date === today)!
     assert.equal(d.entries[0].minutes, 90)
     assert.equal(d.entries[0].description, 'mine')
 
-    await assert.rejects(worker.request('day.update', { date: today, key: 'nope', minutes: 1 }))
-    await assert.rejects(worker.request('day.update', { date: '2999-01-01', key: 'AA-1', minutes: 1 }))
+    await assert.rejects(worker.request('day.update', { date: today, id: 'nope', minutes: 1 }))
+    await assert.rejects(worker.request('day.update', { date: '2999-01-01', id: 'AA-1', minutes: 1 }))
 
     const preview = await worker.request('push.preview', { date: today })
     assert.equal(preview.worklogs.length, 1)
@@ -70,6 +70,16 @@ test('Jira settings: edits survive a recollect, a push happens once, agent work 
     const second = await worker.request('push.commit', { date: today })
     assert.deepEqual(second.results, [])
     assert.equal(net.urls.length, 1, 'never pushed twice')
+
+    // The same ticket can have several worklogs in a day, each pushed once.
+    await worker.request('day.add', { date: today, key: 'aa-1', startTime: '09:00', minutes: 30 })
+    await worker.request('day.add', { date: today, key: 'AA-1', startTime: '14:00', minutes: 45 })
+    d = (await worker.request('week.get')).days.find((x) => x.date === today)!
+    assert.deepEqual(d.entries.map((e) => e.id), ['AA-1', 'AA-1#1', 'AA-1#2'])
+    const third = await worker.request('push.commit', { date: today })
+    assert.deepEqual(third.results.map((r) => r.ok), [true, true])
+    assert.equal(net.urls.length, 3)
+    await assert.rejects(worker.request('day.remove', { date: today, id: 'AA-1#1' }), /already pushed/)
 
     await worker.emit('agent.status.changed', {
       workspaceId: null, workspaceListId: 'w2', paneKey: 'p1', state: 'working', receivedAt: now - 120 * 60_000
