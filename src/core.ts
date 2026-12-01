@@ -91,6 +91,8 @@ export type Point =
   | { ts: number; key: string | null; kind: 'commit' | 'focus' }
   | { ts: number; key: string | null; kind: 'agent'; end: number }
 
+export type Slice = { key: string | null; from: number; ms: number }
+
 type Seg = { from: number; to: number; key: string | null; rank: number }
 
 /**
@@ -107,7 +109,9 @@ export function estimate(
   points: Point[],
   opts: { dayStart: number; idleMinutes: number; leadMinutes?: number; end?: number },
   /** Filled with when each key's first counted time began (ms). */
-  firsts?: Map<string | null, number>
+  firsts?: Map<string | null, number>,
+  /** Filled with every counted slice, so a ticket's day can be split into sessions. */
+  slices?: Slice[]
 ): Map<string | null, number> {
   const lead = (opts.leadMinutes ?? LEAD_MINUTES) * 60_000
   const idle = opts.idleMinutes * 60_000
@@ -135,6 +139,7 @@ export function estimate(
     if (ms <= 0) return
     out.set(key, (out.get(key) ?? 0) + ms)
     if (firsts && !firsts.has(key)) firsts.set(key, from)
+    slices?.push({ key, from, ms })
   }
   // ponytail: O(cuts x segs) sweep, fine for a day's MAX_SIGNALS; an interval tree if it ever is not.
   const cuts = [...new Set(segs.flatMap((s) => [s.from, s.to]))].sort((a, b) => a - b)
@@ -152,6 +157,9 @@ export function estimate(
   for (const [k, ms] of out) out.set(k, ms / 60_000)
   return out
 }
+
+/** Local HH:mm of a time. */
+const hhmm = (ts: number): string => `${pad(new Date(ts).getHours())}:${pad(new Date(ts).getMinutes())}`
 
 /** Local HH:mm of a time, down to the quarter hour. */
 export function quarterClock(ts: number): string {
@@ -246,7 +254,8 @@ export function estimateDay(
   day: DayState,
   now: number,
   idleMinutes: number,
-  firsts?: Map<string | null, number>
+  firsts?: Map<string | null, number>,
+  slices?: Slice[]
 ): Map<string | null, number> {
   const start = dayStart(day.date)
   const last = day.focus.at(-1)
@@ -256,7 +265,7 @@ export function estimateDay(
       : last && now - last.ts < MIN_FOCUS_MINUTES * 60_000
         ? last.ts
         : now
-  return estimate(pointsOf(day, now), { dayStart: start, idleMinutes, end }, firsts)
+  return estimate(pointsOf(day, now), { dayStart: start, idleMinutes, end }, firsts, slices)
 }
 
 export type ViewSettings = {
@@ -267,6 +276,23 @@ export type ViewSettings = {
   configured: boolean
 }
 
+/** A ticket's work is split into separate blocks when its slices are further apart than this. */
+export const SESSION_GAP_MINUTES = 30
+
+/** One ticket's slices -> blocks: `from` of each, and its minutes. */
+function sessionsOf(slices: Slice[]): { from: number; minutes: number }[] {
+  const out: { from: number; minutes: number; last: number }[] = []
+  for (const sl of [...slices].sort((a, b) => a.from - b.from)) {
+    const cur = out.at(-1)
+    // ponytail: ms of a shared agent slice is a share of its span, so `last` is only a bound.
+    if (cur && sl.from - cur.last <= SESSION_GAP_MINUTES * 60_000) {
+      cur.minutes += sl.ms / 60_000
+      cur.last = Math.max(cur.last, sl.from + sl.ms)
+    } else out.push({ from: sl.from, minutes: sl.ms / 60_000, last: sl.from + sl.ms })
+  }
+  return out
+}
+
 export function buildView(
   day: DayState,
   titles: Record<string, { id: string; summary: string }>,
@@ -274,24 +300,31 @@ export function buildView(
   now: number
 ): DayView {
   const firsts = new Map<string | null, number>()
-  const est = estimateDay(day, now, s.idleMinutes, firsts)
+  const slices: Slice[] = []
+  const est = estimateDay(day, now, s.idleMinutes, firsts, slices)
+  const sessions = new Map<string, { from: number; minutes: number }[]>()
+  const byKey = new Map<string, Slice[]>()
+  for (const x of slices) if (x.key && !x.key.startsWith(CTX)) byKey.set(x.key, [...(byKey.get(x.key) ?? []), x])
+  for (const [k, sl] of byKey) sessions.set(k, sessionsOf(sl))
   const keyOf = (c: Commit): string | null => day.assigned[c.hash] ?? c.key
   const keys = new Set<string>()
   for (const k of est.keys()) if (k && !k.startsWith(CTX)) keys.add(k)
   for (const c of day.commits) if (keyOf(c)) keys.add(keyOf(c) as string)
   // Manual entries (`KEY#n`) are added below, not here.
-  for (const k of Object.keys(day.edits)) if (!k.includes('#')) keys.add(k)
-  for (const k of Object.keys(day.pushed)) if (!k.includes('#')) keys.add(k)
+  for (const k of Object.keys(day.edits)) if (!/[#@]/.test(k)) keys.add(k)
+  for (const k of Object.keys(day.pushed)) if (!/[#@]/.test(k)) keys.add(k)
 
-  const entryOf = (id: string, key: string, manual: boolean): EntryView => {
-    const commits = manual ? [] : day.commits.filter((c) => keyOf(c) === key).sort((a, b) => a.ts - b.ts)
+  // `sess`: one session of the ticket (its start and minutes) and the commits inside it; a
+  // manual entry or a stale session id has none. The first session keeps the bare key as id.
+  const entryOf = (id: string, key: string, sess?: { from: number; minutes: number; commits: Commit[] }): EntryView => {
+    const commits = sess?.commits ?? []
     // "ABC-1: fix x" -> "fix x": the worklog already sits on ABC-1.
     const subjects = [
       ...new Set(commits.map((c) => c.subject.replace(key, '').replace(/^[\s:\-–|\]\[()]+/, '') || c.subject))
     ]
-    const contexts = manual ? [] : Object.keys(day.assignedCtx).filter((l) => day.assignedCtx[l] === key)
+    const contexts = id === key ? Object.keys(day.assignedCtx).filter((l) => day.assignedCtx[l] === key) : []
     if (!subjects.length) subjects.push(...contexts.map(contextSentence))
-    const estimated = manual ? 0 : Math.round(est.get(key) ?? 0)
+    const estimated = sess ? Math.round(sess.minutes) : 0
     const edit = day.edits[id] ?? {}
     const sent = day.pushed[id]?.seconds
     return {
@@ -302,7 +335,7 @@ export function buildView(
       // A pushed entry shows what was logged, not the estimate that kept growing after.
       minutes: sent !== undefined ? sent / 60 : edit.minutes ?? roundMinutes(estimated, s.roundingMinutes),
       // Where the block sits on the calendar: when the work began, on the quarter hour.
-      startTime: edit.startTime ?? (!manual && firsts.has(key) ? quarterClock(firsts.get(key) as number) : DEFAULT_START),
+      startTime: edit.startTime ?? (sess ? quarterClock(sess.from) : id.split('@')[1] ?? DEFAULT_START),
       include: edit.include ?? true,
       description: edit.description ?? subjects.join('; ').slice(0, 1000),
       commits: commits.map((c) => ({ hash: c.hash, ts: c.ts, subject: c.subject, repo: c.repo })),
@@ -310,10 +343,24 @@ export function buildView(
       pushed: day.pushed[id] ?? null
     }
   }
-  const entries: EntryView[] = [
-    ...[...keys].sort().map((k) => entryOf(k, k, false)),
-    ...day.manual.map((m) => entryOf(m.id, m.key, true))
-  ]
+  const entries: EntryView[] = []
+  for (const k of [...keys].sort()) {
+    const ss = sessions.get(k) ?? []
+    const mine = day.commits.filter((c) => keyOf(c) === k).sort((a, b) => a.ts - b.ts)
+    if (!ss.length) entries.push(entryOf(k, k, mine.length ? { from: mine[0].ts, minutes: 0, commits: mine } : undefined))
+    ss.forEach((x, i) => {
+      // A commit belongs to the last session that started before it (the first one otherwise).
+      const next = ss[i + 1]?.from ?? Infinity
+      const commits = mine.filter((c) => (i === 0 || c.ts >= x.from) && c.ts < next)
+      entries.push(entryOf(i ? `${k}@${hhmm(x.from)}` : k, k, { ...x, commits }))
+    })
+  }
+  // A pushed or edited session whose time no longer lines up with a detected one stays visible.
+  const shown = new Set(entries.map((e) => e.id))
+  for (const id of new Set([...Object.keys(day.edits), ...Object.keys(day.pushed)])) {
+    if (id.includes('@') && !shown.has(id)) entries.push(entryOf(id, id.split('@')[0]))
+  }
+  entries.push(...day.manual.map((m) => entryOf(m.id, m.key)))
   // Time outside any ticket: shown to fill gaps, pushable only once assigned to a ticket.
   const outside = [...est]
     .filter(([k, m]) => k?.startsWith(CTX) && m >= MIN_FOCUS_MINUTES)

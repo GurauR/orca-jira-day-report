@@ -459,6 +459,19 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // ---- panel requests --------------------------------------------------------------------
 
+  async function tempoState(c: Config, j: Jira | null, start: string, fresh?: boolean) {
+    try {
+      return { logged: await tempoLogged(c, j, start, fresh), loggedError: null as string | null }
+    } catch (err) {
+      return { logged: null, loggedError: (err as Error).message }
+    }
+  }
+
+  orca.panels.handle('week.logged', async (input) => {
+    const c = await config()
+    return tempoState(c, await jiraAccess(c), weekStart(DATE_RE.test(input?.start ?? '') ? input!.start : today()), input?.refresh)
+  })
+
   orca.panels.handle('week.get', async (input) => {
     const now = today()
     const start = input?.start && DATE_RE.test(input.start) ? weekStart(input.start) : weekStart(now)
@@ -471,13 +484,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const j = await jiraAccess(c)
     const days: DayView[] = []
     for (let i = 0; i < 7; i++) days.push(await dayView(addDays(start, i), c, j))
-    let logged: LoggedWorklog[] | null = null
-    let loggedError: string | null = null
-    try {
-      logged = await tempoLogged(c, j, start, input?.refresh)
-    } catch (err) {
-      loggedError = (err as Error).message
-    }
+    const { logged, loggedError } = input?.skipLogged ? { logged: null, loggedError: null } : await tempoState(c, j, start, input?.refresh)
     return {
       start,
       today: now,
@@ -495,7 +502,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   const entryId = (raw: unknown): string => {
     const id = String(raw ?? '').trim().toUpperCase()
-    if (!/^[A-Z][A-Z0-9]+-\d+(#\d+)?$/.test(id)) throw failure('invalid_params', `"${raw}" is not a ticket key.`)
+    if (!/^[A-Z][A-Z0-9]+-\d+(#\d+|@\d{2}:\d{2})?$/.test(id)) throw failure('invalid_params', `"${raw}" is not a ticket key.`)
     return id
   }
 
@@ -558,6 +565,24 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (k) day.assigned[hash as string] = k
       else delete day.assigned[hash as string]
     })
+  })
+
+  orca.panels.handle('tickets.search', async ({ query }) => {
+    const j = await jiraAccess(await config())
+    if (!j) return []
+    const q = String(query ?? '').trim().slice(0, 100)
+    const words = q.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean).slice(0, 6)
+    if (!words.length) {
+      return (await j.search('assignee = currentUser() ORDER BY updated DESC', 8).catch(() => [])).map((i) => ({ key: i.key, title: i.summary }))
+    }
+    const text = words.map((w) => `summary ~ "${w}*"`).join(' AND ')
+    // A key that does not exist makes JQL fail, so it is its own query.
+    const [byText, byKey] = await Promise.all([
+      j.search(`${text} ORDER BY updated DESC`, 8).catch(() => []),
+      KEY_RE.test(q.toUpperCase()) ? j.search(`key = "${q.toUpperCase()}"`, 1).catch(() => []) : []
+    ])
+    const seen = new Set<string>()
+    return [...byKey, ...byText].filter((i) => !seen.has(i.key) && seen.add(i.key)).map((i) => ({ key: i.key, title: i.summary }))
   })
 
   /** The exact bodies a push of `date` sends, at each block's calendar time. Tempo needs numeric

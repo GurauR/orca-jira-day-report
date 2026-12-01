@@ -165,6 +165,26 @@ test("Tempo with Orca's Jira connection: no Jira token, logged worklogs, push af
   }
 })
 
+test('ticket suggestions: by words, by exact key, and yours when empty', async () => {
+  main.deps.orcaJiraConnection = async () => ({ siteUrl: 'https://o.atlassian.net', email: 'me@o.io', accountId: 'acc-1' })
+  const jql: string[] = []
+  main.deps.orcaJiraSearch = async (q) => {
+    jql.push(q)
+    return q.startsWith('key =') ? [{ id: '1', key: 'AA-1', summary: 'Exact' }] : [{ id: '1', key: 'AA-1', summary: 'Exact' }, { id: '2', key: 'AA-2', summary: 'Other' }]
+  }
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'workspace.list': { workspaces: [], truncated: false } } }) })
+  try {
+    assert.deepEqual(await worker.request('tickets.search', { query: 'aa-1' }), [{ key: 'AA-1', title: 'Exact' }, { key: 'AA-2', title: 'Other' }])
+    assert.ok(jql.includes('key = "AA-1"'))
+    await worker.request('tickets.search', { query: 'fix "login' })
+    assert.ok(jql.includes('summary ~ "fix*" AND summary ~ "login*" ORDER BY updated DESC'), 'quotes are stripped, every word is a prefix')
+    await worker.request('tickets.search', { query: '' })
+    assert.ok(jql.includes('assignee = currentUser() ORDER BY updated DESC'))
+  } finally {
+    await worker.deactivate()
+  }
+})
+
 test('a Tempo worklog can be moved, resized and deleted', async () => {
   main.deps.orcaJiraConnection = async () => ({ siteUrl: 'https://o.atlassian.net', email: 'me@o.io', accountId: 'acc-1' })
   main.deps.orcaJiraSearch = async () => [{ id: '300', key: 'CC-3', summary: 'By hand' }]

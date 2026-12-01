@@ -113,6 +113,10 @@ pre { background: var(--soft); padding: 6px; border-radius: 6px; overflow: auto;
 .item { padding: 6px 0; border-bottom: 1px solid var(--line); }
 .check { display: flex; align-items: center; gap: 6px; margin-top: 10px; color: var(--fg); }
 .check input { width: auto; }
+.menu { position: fixed; z-index: 20; min-width: 170px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 4px; box-shadow: 0 6px 20px rgba(0,0,0,.3); display: flex; flex-direction: column; }
+.menu button { text-align: left; }
+.menu button:hover:not(:disabled) { background: var(--soft); }
+.menu .danger-text { color: var(--red); }
 .daytab { display: flex; flex-direction: column; align-items: center; line-height: 1.25; padding: 2px 8px; }
 .daytab .t { font-size: 10px; opacity: .75; }
 .daytab .t.ok { color: var(--green); opacity: 1; }
@@ -183,10 +187,13 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
   let drawer: Drawer | null = null
   let message: { tone: 'danger' | 'success' | 'warning' | 'info'; text: string } | null = null
   let pending: { id: string; date: string; key: string | null; startTime: string; minutes: number } | null = null
+  let menu: { x: number; y: number; b: Block } | null = null
   let confirmDelete = false
   let confirmAll = false
   let weekend = false
   let busy = false
+  let loadingTempo = false
+  const visited = new Set<string>()
   let scrollTop: number | null = null
 
   const say = (tone: 'danger' | 'success' | 'warning' | 'info', text: string): void => {
@@ -194,17 +201,48 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
     render()
   }
 
+  let seq = 0
+
+  /** Draws the stored week at once, then catches up in the background: git first, Tempo after. */
   async function load(refresh = false): Promise<void> {
+    const me = ++seq
+    const ask = (fresh: boolean) =>
+      plugin.request('week.get', { ...(shown ? { start: shown } : {}), refresh: fresh, skipLogged: true }, { timeoutMs: 120_000 })
     try {
-      week = await plugin.request('week.get', shown ? { start: shown, refresh } : { refresh }, { timeoutMs: 120_000 })
+      const keep = week?.logged && week.start === shown ? week : null // same week: keep Tempo blocks meanwhile
+      week = await ask(false)
+      if (keep && week.start === keep.start) week = { ...week, logged: keep.logged, loggedError: keep.loggedError }
       if (!selected || selected < week.start || selected > week.days[6].date) {
         selected = week.today >= week.start && week.today <= week.days[6].date ? week.today : week.start
       }
-      status = await plugin.request('settings.status')
       if (!week.configured && !drawer) drawer = { kind: 'setup' }
+      render()
+      status = await plugin.request('settings.status')
+      if (refresh) {
+        loadingTempo = true
+        render()
+        const fresh = await ask(true)
+        if (me !== seq) return
+        if (JSON.stringify(fresh.days) !== JSON.stringify(week.days)) week = { ...fresh, logged: week.logged, loggedError: week.loggedError }
+      }
     } catch (err) {
       message = { tone: 'danger', text: errText(err) }
     }
+    if (me !== seq) return
+    render()
+    if (week && week.destination === 'tempo') {
+      const start = week.start
+      loadingTempo = true
+      render()
+      try {
+        const r = await plugin.request('week.logged', { start, refresh }, { timeoutMs: 120_000 })
+        if (me === seq) week = { ...week!, ...r }
+      } catch (err) {
+        if (me === seq) week = { ...week!, loggedError: errText(err) }
+      }
+    }
+    if (me !== seq) return
+    loadingTempo = false
     render()
   }
 
@@ -229,6 +267,31 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
       busy = false
       await load()
     }
+  }
+
+  /** A ticket input suggesting Jira issues (native datalist) by key or words from the title. */
+  const suggestions = h('datalist', { id: 'tickets' })
+  document.body.append(suggestions)
+  function ticketInput(): HTMLInputElement {
+    const input = h('input', { placeholder: 'ABC-123 or words from the title', autocomplete: 'off' })
+    input.setAttribute('list', 'tickets')
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let latest = 0
+    const search = (): void => {
+      clearTimeout(timer)
+      timer = setTimeout(async () => {
+        const mine = ++latest
+        try {
+          const found = await plugin.request('tickets.search', { query: input.value })
+          if (mine === latest) suggestions.replaceChildren(...found.map((t) => h('option', { value: t.key, label: t.title })))
+        } catch {
+          // Suggestions are a convenience: typing a key by hand still works.
+        }
+      }, 250)
+    }
+    input.addEventListener('input', search)
+    input.addEventListener('focus', search)
+    return input
   }
 
   const open = (url: string): void => void orca.shell?.openExternal(url)
@@ -292,7 +355,10 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
       shown = s
       selected = null
       pending = null
-      void load(true)
+      // Git re-scan + Tempo fetch only the first time a week is opened; revisits use the worker cache.
+      const first = !visited.has(s ?? '')
+      visited.add(s ?? '')
+      void load(first)
     }
     return h('div', { class: 'bar' },
       h('button', { class: 'ghost', title: 'Previous week', onClick: () => go(shiftWeek(w.start, -1)) }, '◀'),
@@ -340,6 +406,7 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
       out.push(h('div', { class: 'note warning' }, h('b', {}, `${w.alert.title}. `), w.alert.body,
         h('button', { onClick: () => void act(() => plugin.request('alert.dismiss')) }, 'Dismiss')))
     }
+    if (loadingTempo) out.push(h('div', { class: 'note info' }, 'Loading Tempo…'))
     if (w.loggedError) out.push(h('div', { class: 'note warning' }, `Could not read Tempo: ${w.loggedError}`))
     if (pending) {
       const p = pending
@@ -410,6 +477,14 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
           b.editable ? h('div', { class: 'grip' }) : null
         )
         el.addEventListener('pointerdown', (ev) => onPointerDown(ev, b, el, first))
+        if (b.kind !== 'ctx') {
+          el.addEventListener('contextmenu', (ev) => {
+            ev.preventDefault()
+            pointerDown = false
+            menu = { x: ev.clientX, y: ev.clientY, b }
+            render()
+          })
+        }
         col.append(el)
       }
       // Empty slot: hover shows a ghost, click adds a 30 min worklog there, drag picks the period.
@@ -483,6 +558,31 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
     )
   }
 
+  /** Right-click menu of a block: duplicate it, or delete it (Tempo), remove it (manual) or leave it out (detected). */
+  function menuView(m: { x: number; y: number; b: Block }): HTMLElement {
+    const { b } = m
+    const close = (): void => { menu = null }
+    const item = (label: string, fn: () => void, disabled = false, danger = false): HTMLElement =>
+      h('button', { class: `ghost ${danger ? 'danger-text' : ''}`, disabled, onClick: () => { close(); fn() } }, label)
+    // A copy is a new entry right after the block, to review and push like any other.
+    const dup = (): void => void act(() => plugin.request('day.add', {
+      date: b.date, key: b.key!, startTime: fromMin(Math.min(b.start + b.minutes, 23 * 60 + 45)), minutes: b.minutes,
+      description: b.logged?.description ?? b.entry?.description ?? ''
+    }), 'Duplicated as a new entry: review and push it.')
+    const e = b.entry
+    const del: HTMLElement = b.logged
+      ? item('Delete from Tempo', () => void act(() => plugin.request('logged.delete', { id: b.logged!.id }), 'Deleted from Tempo.'), busy, true)
+      : e?.pushed
+        ? item('Delete (already pushed)', () => {}, true)
+        : e && e.id.includes('#')
+          ? item('Remove', () => void act(() => plugin.request('day.remove', { date: b.date, id: e.id })), busy, true)
+          : item('Leave out of the push', () => void act(() => plugin.request('day.update', { date: b.date, id: e!.id, include: false })), busy || !e?.include)
+    const x = Math.min(m.x, window.innerWidth - 190)
+    const y = Math.min(m.y, window.innerHeight - 80)
+    return h('div', { class: 'menu', style: `left: ${Math.max(0, x)}px; top: ${Math.max(0, y)}px` },
+      item('Duplicate', dup, busy || !b.key), del)
+  }
+
   // ---- drawers ---------------------------------------------------------------------------
 
   function shell(title: Kid, ...body: Kid[]): HTMLElement {
@@ -530,7 +630,7 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
   }
 
   function newDrawer(date: string, startMin: number, len: number): HTMLElement {
-    const key = h('input', { placeholder: 'ABC-123' })
+    const key = ticketInput()
     const start = h('input', { type: 'time', step: 900, value: fromMin(startMin) })
     const hours = h('input', { value: String(Math.round((len / 60) * 100) / 100) })
     const desc = h('textarea', { rows: 2 })
@@ -559,7 +659,7 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
   function contextDrawer(w: WeekView, date: string, label: string): HTMLElement | null {
     const c = w.days.find((d) => d.date === date)?.contexts.find((x) => x.label === label)
     if (!c) return null
-    const key = h('input', { placeholder: 'ABC-123' })
+    const key = ticketInput()
     const assign = (): void => {
       drawer = null
       void act(() => plugin.request('day.assign', { date, context: label, key: key.value }))
@@ -613,7 +713,7 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
       ),
       d.unassigned.length ? h('h3', {}, `${d.unassigned.length} commit(s) without a ticket`) : null,
       ...d.unassigned.map((c) => {
-        const key = h('input', { placeholder: 'ABC-123' })
+        const key = ticketInput()
         const assign = (): void => void act(() => plugin.request('day.assign', { date, hash: c.hash, key: key.value }))
         key.addEventListener('keydown', (ev) => ev.key === 'Enter' && assign())
         return h('div', { class: 'item' }, `${clock(c.ts)} ${c.subject}`, h('div', { class: 'muted' }, c.repo), h('div', { class: 'row' }, key, h('button', { onClick: assign }, 'Assign')))
@@ -780,7 +880,13 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
   // A rebuild between pointerdown and click would swallow the click (or cancel a drag): wait.
   let pointerDown = false
   let deferred = false
-  document.addEventListener('pointerdown', () => (pointerDown = true), true)
+  document.addEventListener('pointerdown', (ev) => {
+    pointerDown = true
+    if (menu && !(ev.target as HTMLElement).closest?.('.menu')) {
+      menu = null
+      render()
+    }
+  }, true)
   document.addEventListener(
     'pointerup',
     () => {
@@ -815,6 +921,7 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
       app.append(toolbar(w), ...notes(w).filter((n): n is Node => Boolean(n)), calendar(w, narrow), legend(w, narrow))
       const dv = drawerView(w)
       if (dv) app.append(dv)
+      if (menu) app.append(menuView(menu))
     }
     root.replaceChildren(app)
     // A bottom sheet covers the end of the day: pad the scroll area by its height so it can scroll past.
@@ -827,8 +934,9 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
     if ((root.clientWidth < NARROW) !== wasNarrow) render()
   }).observe(root)
   document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && drawer) {
+    if (ev.key === 'Escape' && (drawer || menu)) {
       drawer = null
+      menu = null
       render()
     }
   })

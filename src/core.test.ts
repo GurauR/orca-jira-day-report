@@ -239,3 +239,16 @@ test('the reminder repeats while something is waiting, and stops once pushed', (
   assert.deepEqual(dueNotifications({ ...base, now: mon(19), pending: false, sent: shown }), [], 'all pushed: no repeat')
   assert.deepEqual(dueNotifications({ ...base, now: mon(19), pending: true, repeatMinutes: 0, sent: shown }), [], '0: once')
 })
+
+test('a ticket worked on in two far-apart stretches gets two blocks', () => {
+  const day = emptyDay(DAY)
+  day.focus = [
+    { ts: at(9), key: 'A-1' },
+    { ts: at(9, 30), key: 'B-2' },
+    { ts: at(11), key: 'A-1' },
+    { ts: at(11, 30), key: 'B-2' }
+  ]
+  const v = buildView(day, {}, { idleMinutes: 90, roundingMinutes: 15, destination: 'jira', jiraBaseUrl: '', configured: true }, at(12))
+  const a = v.entries.filter((e) => e.key === 'A-1')
+  assert.deepEqual(a.map((e) => [e.id, e.startTime, e.minutes]), [['A-1', '09:00', 30], ['A-1@11:00', '11:00', 30]])
+})

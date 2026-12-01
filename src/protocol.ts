@@ -101,7 +101,11 @@ export type SetupStatus = {
 declare module 'orca' {
   interface PluginRequests {
     /** A week (default: this one); `refresh` re-reads git for it and Tempo. */
-    'week.get': { input: { start?: string; refresh?: boolean } | undefined; output: WeekView }
+    'week.get': { input: { start?: string; refresh?: boolean; skipLogged?: boolean } | undefined; output: WeekView }
+    'week.logged': {
+      input: { start: string; refresh?: boolean }
+      output: { logged: LoggedWorklog[] | null; loggedError: string | null }
+    }
     /** Edits one entry of a day by `id` (a ticket key, also one not detected, or a manual entry id). */
     'day.update': {
       input: { date: string; id: string; minutes?: number; include?: boolean; description?: string; startTime?: string }
@@ -113,6 +117,8 @@ declare module 'orca' {
     'day.remove': { input: { date: string; id: string }; output: DayView }
     /** Gives a commit (`hash`) or a context's time (`context`) a ticket key; an empty key removes it. */
     'day.assign': { input: { date: string; hash?: string; context?: string; key: string }; output: DayView }
+    /** Jira issues for the ticket autocomplete: by key or words from the title; no query = yours. */
+    'tickets.search': { input: { query: string }; output: { key: string; title: string }[] }
     /** What a push of that day would send; sends nothing. */
     'push.preview': {
       input: { date: string; id?: string }
