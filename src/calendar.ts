@@ -64,7 +64,7 @@ label { display: block; color: var(--dim); margin: 8px 0 2px; }
 .note.success { background: color-mix(in srgb, var(--green) 16%, transparent); }
 .note.warning { background: color-mix(in srgb, var(--amber) 18%, transparent); }
 .note button { margin-left: 6px; }
-.days { display: grid; border-bottom: 1px solid var(--line); }
+.days { display: grid; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 4; background: var(--bg); }
 .dayhead { padding: 4px 6px; border-left: 1px solid var(--line); cursor: pointer; min-width: 0; }
 .dayhead:hover { background: var(--soft); }
 .dayhead.today .d { color: var(--blue); }
@@ -72,7 +72,7 @@ label { display: block; color: var(--dim); margin: 8px 0 2px; }
 .dayhead .t { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dayhead .t.ok { color: var(--green); }
 .dayhead .warn { color: var(--amber); }
-.scroll { flex: 1; overflow: auto; position: relative; }
+.scroll { flex: 1; overflow: auto; position: relative; scrollbar-gutter: stable; padding-right: 6px; } /* blocks and headers clear the scrollbar, even an overlay one */
 .grid { display: grid; position: relative; margin: 8px 0 12px; }
 .gutter { position: relative; }
 .hour { position: absolute; right: 4px; color: var(--dim); font-size: 10px; transform: translateY(-6px); }
@@ -91,6 +91,7 @@ label { display: block; color: var(--dim); margin: 8px 0 2px; }
 .block.editable { cursor: grab; }
 .block .k { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .block .s { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.block .desc { color: var(--dim); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; }
 .block.tiny { padding: 0 5px; font-size: 10px; display: flex; align-items: center; gap: 4px; }
 .block.tiny .k, .block.tiny .s { line-height: 1; }
 .block .grip { position: absolute; left: 0; right: 0; bottom: 0; height: 6px; cursor: ns-resize; }
@@ -112,6 +113,10 @@ pre { background: var(--soft); padding: 6px; border-radius: 6px; overflow: auto;
 .item { padding: 6px 0; border-bottom: 1px solid var(--line); }
 .check { display: flex; align-items: center; gap: 6px; margin-top: 10px; color: var(--fg); }
 .check input { width: auto; }
+.daytab { display: flex; flex-direction: column; align-items: center; line-height: 1.25; padding: 2px 8px; }
+.daytab .t { font-size: 10px; opacity: .75; }
+.daytab .t.ok { color: var(--green); opacity: 1; }
+.daytab.primary .t.ok { color: #fff; }
 `
 
 type Props = Record<string, unknown>
@@ -296,8 +301,7 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
       isCurrent ? null : h('button', { onClick: () => go(null) }, 'Today'),
       h('span', { class: 'grow' }),
       h('span', { class: `pill ${goal && logged >= goal ? 'ok' : ''}`, title: 'Logged this week' }, `${hrs(logged)} / ${hrs(goal)}`),
-      sugg ? h('span', { class: 'pill', title: 'Suggested, not pushed' }, `+${hrs(sugg)}`) : null,
-      sugg ? pushAll(w) : null,
+      sugg ? pushAll(w, sugg) : null,
       inTab ? null : h('button', { class: 'ghost', title: 'Open full width', onClick: () => void act(() => plugin.request('view.open')) }, '⤢'),
       h('button', { class: 'ghost', title: weekend ? 'Hide the weekend' : 'Show the weekend', onClick: () => { weekend = !weekend; render() } }, weekend ? '7d' : '5d'),
       h('button', { class: 'ghost', title: 'Re-read git and Tempo', disabled: busy, onClick: () => void load(true) }, '↻'),
@@ -306,10 +310,10 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
   }
 
   /** Pushes every suggestion of the shown week; the second click confirms. */
-  function pushAll(w: WeekView): HTMLElement {
+  function pushAll(w: WeekView, sugg: number): HTMLElement {
     const days = w.days.filter((d) => blocksOf(w, d).some((b) => b.kind === 'sugg')).map((d) => d.date)
     if (!confirmAll) {
-      return h('button', { disabled: busy || !w.configured, title: 'Push all suggested worklogs of this week', onClick: () => { confirmAll = true; render() } }, 'Push all')
+      return h('button', { disabled: busy || !w.configured, title: `Push all suggested worklogs of this week (${days.length} day(s))`, onClick: () => { confirmAll = true; render() } }, `Push ${hrs(sugg)}`)
     }
     return h('button', {
       class: 'primary', disabled: busy, title: 'Click to push without a review', onClick: () => {
@@ -324,7 +328,7 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
           if (bad.length) throw new Error(`${ok} pushed, ${bad.length} failed:\n${bad.join('\n')}`)
         }, `Everything pushed (${days.length} day(s)).`)
       }
-    }, `Click again: push ${days.length} day(s)`)
+    }, 'Confirm push')
   }
 
   function notes(w: WeekView): Kid[] {
@@ -365,9 +369,11 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
       const logged = sum(bl.filter((b) => b.kind === 'logged'))
       const sugg = sum(bl.filter((b) => b.kind === 'sugg'))
       heads.append(h('div', { class: `dayhead ${d.date === w.today ? 'today' : ''}`, title: 'Day details, push, commits without a ticket', onClick: () => { drawer = { kind: 'day', date: d.date }; render() } },
-        h('div', { class: 'd' }, narrow ? longDay(d.date) : shortDay(d.date)),
-        h('div', { class: `t ${w.targetMinutes && logged >= w.targetMinutes ? 'ok' : ''}` }, `${hrs(logged)}${sugg ? ` +${hrs(sugg)}` : ''}`),
-        d.unassigned.length ? h('div', { class: 'warn' }, `${d.unassigned.length} without ticket`) : null
+        narrow ? null : h('div', { class: 'd' }, shortDay(d.date)),
+        h('div', { class: `t ${w.targetMinutes && logged >= w.targetMinutes ? 'ok' : ''}` }, `${hrs(logged)}${sugg ? ` +${hrs(sugg)} suggested` : ''}`,
+          narrow && d.unassigned.length ? h('span', { class: 'warn' }, ` · ${d.unassigned.length} without ticket`) : null,
+          narrow ? h('span', { class: 'muted' }, ' · details ›') : null),
+        !narrow && d.unassigned.length ? h('div', { class: 'warn' }, `${d.unassigned.length} without ticket`) : null
       ))
     }
 
@@ -392,7 +398,7 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
       const ln = lanes(bl.map((b) => ({ id: b.id, start: b.start, end: b.start + b.minutes })))
       for (const b of bl) {
         const { lane, of } = ln.get(b.id)!
-        const tiny = b.minutes * PPM < 30
+        const tiny = b.minutes * PPM < 45 // two lines need ~38px
         const el = h('div', {
           class: `block ${b.kind} ${tiny ? 'tiny' : ''} ${b.editable ? 'editable' : ''} ${pending && b.logged?.id === pending.id ? 'pending' : ''}`,
           style: `top: ${(b.start - first) * PPM}px; height: ${b.minutes * PPM - 2}px; left: calc(${(lane / of) * 100}% + 2px); width: calc(${100 / of}% - 4px)`,
@@ -400,7 +406,7 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
         },
           h('div', { class: 'k' }, b.key ?? '?'),
           h('div', { class: 's' }, tiny ? hrs(b.minutes) : `${fromMin(b.start)}–${fromMin(b.start + b.minutes)} · ${hrs(b.minutes)}`),
-          b.minutes >= 60 && b.title ? h('div', { class: 's' }, b.title) : null,
+          b.minutes >= 60 && b.title ? h('div', { class: 'desc', style: `-webkit-line-clamp: ${Math.max(1, Math.floor((b.minutes * PPM - 40) / 17))}` }, b.title) : null,
           b.editable ? h('div', { class: 'grip' }) : null
         )
         el.addEventListener('pointerdown', (ev) => onPointerDown(ev, b, el, first))
@@ -445,7 +451,8 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
       grid.append(h('div', { class: 'empty' }, narrow ? 'Nothing logged or tracked this day.' : 'Nothing logged in Tempo or tracked this week.', h('br'), 'Go back a week with ◀.'))
     }
 
-    const scroll = h('div', { class: 'scroll' }, grid)
+    // Headers scroll horizontally with the grid and stay on top: their columns line up with it.
+    const scroll = h('div', { class: 'scroll' }, heads, grid)
     requestAnimationFrame(() => {
       scroll.scrollTop = scrollTop ?? Math.max(0, (8 * 60 - first) * PPM)
     })
@@ -455,20 +462,24 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
     if (narrow) {
       const tabs = h('div', { class: 'bar' })
       for (const d of w.days.filter((x, i) => i < 5 || weekend || blocksOf(w, x).length)) {
-        tabs.append(h('button', { class: d.date === selected ? 'primary' : 'ghost', onClick: () => { selected = d.date; render() } }, shortDay(d.date)))
+        const logged = sum(blocksOf(w, d).filter((b) => b.kind === 'logged'))
+        tabs.append(h('button', { class: `daytab ${d.date === selected ? 'primary' : 'ghost'}`, onClick: () => { selected = d.date; render() } },
+          shortDay(d.date),
+          h('span', { class: `t ${w.targetMinutes && logged >= w.targetMinutes ? 'ok' : ''}` }, logged ? hrs(logged) : '–')))
       }
       box.append(tabs)
     }
-    box.append(heads, scroll)
+    box.append(scroll)
     return box
   }
 
-  function legend(w: WeekView): HTMLElement {
-    return h('div', { class: 'legend' },
+  function legend(w: WeekView, narrow: boolean): HTMLElement {
+    const help = 'Click or drag over an empty slot to add a worklog, drag a block to move, drag the bottom edge to resize, click to edit.'
+    return h('div', { class: 'legend', title: help },
       h('span', {}, h('span', { class: 'sw', style: 'background: color-mix(in srgb, #3b82f6 45%, transparent)' }), w.logged ? 'In Tempo' : 'Pushed'),
       h('span', {}, h('span', { class: 'sw', style: 'border: 1.5px dashed #f59e0b' }), 'Suggested'),
       h('span', {}, h('span', { class: 'sw', style: 'border: 1px dashed currentColor; opacity: .5' }), 'Left out'),
-      h('span', { class: 'muted' }, 'Click or drag over an empty slot to add a worklog, drag a block to move, drag the bottom edge to resize, click to edit.')
+      narrow ? null : h('span', { class: 'muted' }, help)
     )
   }
 
@@ -748,19 +759,20 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
 
   function drawerView(w: WeekView): HTMLElement | null {
     if (!drawer) return null
-    switch (drawer.kind) {
-      case 'entry': return entryDrawer(w, drawer.date, drawer.id)
-      case 'logged': return loggedDrawer(w, drawer.id)
-      case 'context': return contextDrawer(w, drawer.date, drawer.label)
-      case 'day': return dayDrawer(w, drawer.date)
-      case 'new': {
-        const el = newDrawer(drawer.date, drawer.start, drawer.minutes)
-        el.classList.add('sheet') // from the bottom: the calendar stays visible
-        return el
+    const el = ((): HTMLElement | null => {
+      switch (drawer.kind) {
+        case 'entry': return entryDrawer(w, drawer.date, drawer.id)
+        case 'logged': return loggedDrawer(w, drawer.id)
+        case 'context': return contextDrawer(w, drawer.date, drawer.label)
+        case 'day': return dayDrawer(w, drawer.date)
+        case 'new': return newDrawer(drawer.date, drawer.start, drawer.minutes)
+        case 'push': return pushDrawer(drawer)
+        case 'setup': return status ? setupDrawer(status) : null
       }
-      case 'push': return pushDrawer(drawer)
-      case 'setup': return status ? setupDrawer(status) : null
-    }
+    })()
+    // Everything but setup comes up from the bottom, so the calendar stays visible.
+    if (el && drawer.kind !== 'setup') el.classList.add('sheet')
+    return el
   }
 
   // ---- render ----------------------------------------------------------------------------
@@ -800,11 +812,15 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
     if (!w) {
       app.append(message ? h('div', { class: `note ${message.tone}` }, message.text) : h('div', { class: 'note' }, 'Reading the week…'))
     } else {
-      app.append(toolbar(w), ...notes(w).filter((n): n is Node => Boolean(n)), calendar(w, narrow), legend(w))
+      app.append(toolbar(w), ...notes(w).filter((n): n is Node => Boolean(n)), calendar(w, narrow), legend(w, narrow))
       const dv = drawerView(w)
       if (dv) app.append(dv)
     }
     root.replaceChildren(app)
+    // A bottom sheet covers the end of the day: pad the scroll area by its height so it can scroll past.
+    const sheet = app.querySelector<HTMLElement>('.drawer.sheet')
+    const scroll = app.querySelector<HTMLElement>('.scroll')
+    if (sheet && scroll) scroll.style.paddingBottom = `${sheet.offsetHeight}px`
   }
 
   new ResizeObserver(() => {
