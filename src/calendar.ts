@@ -25,7 +25,7 @@ type Drawer =
   | { kind: 'logged'; id: string }
   | { kind: 'context'; date: string; label: string }
   | { kind: 'day'; date: string }
-  | { kind: 'push'; date: string; destination: string; worklogs: PlannedWorklog[] }
+  | { kind: 'push'; date: string; key?: string; destination: string; worklogs: PlannedWorklog[] }
   | { kind: 'setup' }
 
 const PPM = 1 // pixels per minute: an hour is 60px
@@ -175,6 +175,7 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
   let message: { tone: 'danger' | 'success' | 'warning'; text: string } | null = null
   let pending: { id: string; date: string; key: string | null; startTime: string; minutes: number } | null = null
   let confirmDelete = false
+  let confirmAll = false
   let weekend = false
   let busy = false
   let scrollTop: number | null = null
@@ -292,10 +293,33 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
       h('span', { class: 'grow' }),
       h('span', { class: `pill ${goal && logged >= goal ? 'ok' : ''}`, title: 'Logged this week' }, `${hrs(logged)} / ${hrs(goal)}`),
       sugg ? h('span', { class: 'pill', title: 'Suggested, not pushed' }, `+${hrs(sugg)}`) : null,
+      sugg ? pushAll(w) : null,
       h('button', { class: 'ghost', title: weekend ? 'Hide the weekend' : 'Show the weekend', onClick: () => { weekend = !weekend; render() } }, weekend ? '7d' : '5d'),
       h('button', { class: 'ghost', title: 'Re-read git and Tempo', disabled: busy, onClick: () => void load(true) }, '↻'),
       h('button', { class: 'ghost', title: 'Setup', onClick: () => { drawer = { kind: 'setup' }; render() } }, '⚙')
     )
+  }
+
+  /** Pushes every suggestion of the shown week; the second click confirms. */
+  function pushAll(w: WeekView): HTMLElement {
+    const days = w.days.filter((d) => blocksOf(w, d).some((b) => b.kind === 'sugg')).map((d) => d.date)
+    if (!confirmAll) {
+      return h('button', { disabled: busy || !w.configured, title: 'Push all suggested worklogs of this week', onClick: () => { confirmAll = true; render() } }, 'Push all')
+    }
+    return h('button', {
+      class: 'primary', disabled: busy, title: 'Click to push without a review', onClick: () => {
+        confirmAll = false
+        void act(async () => {
+          let ok = 0
+          const bad: string[] = []
+          for (const date of days) {
+            const { results } = await plugin.request('push.commit', { date }, { timeoutMs: 120_000 })
+            for (const r of results) r.ok ? ok++ : bad.push(`${date} ${r.key}: ${r.error}`)
+          }
+          if (bad.length) throw new Error(`${ok} pushed, ${bad.length} failed:\n${bad.join('\n')}`)
+        }, `Everything pushed (${days.length} day(s)).`)
+      }
+    }, `Click again: push ${days.length} day(s)`)
   }
 
   function notes(w: WeekView): Kid[] {
@@ -451,7 +475,7 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
       ))),
       e.commits.length ? h('h3', {}, `${e.commits.length} commit(s)`) : null,
       ...e.commits.map((c) => h('div', { class: 'item' }, `${clock(c.ts)} ${c.subject}`, h('div', { class: 'muted' }, c.repo))),
-      h('div', { class: 'actions' }, h('button', { class: 'primary', disabled: busy || !w.configured, onClick: () => void review(date) }, `Review and push ${shortDay(date)}`))
+      h('div', { class: 'actions' }, h('button', { class: 'primary', disabled: busy || !w.configured, onClick: () => void review(date, key) }, 'Review and push this entry'))
     )
   }
 
@@ -533,13 +557,13 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
     )
   }
 
-  async function review(date: string): Promise<void> {
+  async function review(date: string, key?: string): Promise<void> {
     busy = true
     render()
     try {
-      const p = await plugin.request('push.preview', { date }, { timeoutMs: 60_000 })
-      if (!p.worklogs.length) message = { tone: 'warning', text: 'Nothing to push that day.' }
-      else drawer = { kind: 'push', date, destination: p.destination, worklogs: p.worklogs }
+      const p = await plugin.request('push.preview', { date, key }, { timeoutMs: 60_000 })
+      if (!p.worklogs.length) message = { tone: 'warning', text: 'Nothing to push.' }
+      else drawer = { kind: 'push', date, key, destination: p.destination, worklogs: p.worklogs }
     } catch (err) {
       message = { tone: 'danger', text: errText(err) }
     }
@@ -558,7 +582,7 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
       h('div', { class: 'actions' },
         h('button', {
           class: 'primary', disabled: busy, onClick: () => void act(async () => {
-            const { results } = await plugin.request('push.commit', { date: d.date }, { timeoutMs: 120_000 })
+            const { results } = await plugin.request('push.commit', { date: d.date, key: d.key }, { timeoutMs: 120_000 })
             drawer = null
             const bad = results.filter((r) => !r.ok)
             if (bad.length) throw new Error(`${results.length - bad.length} pushed, ${bad.length} failed:\n${bad.map((r) => `${r.key}: ${r.error}`).join('\n')}`)

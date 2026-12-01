@@ -528,7 +528,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** The exact bodies a push of `date` sends, at each block's calendar time. Tempo needs numeric
    *  issue ids and your account id. */
-  async function plan(c: Config, j: Jira | null, date: string): Promise<PlannedWorklog[]> {
+  async function plan(c: Config, j: Jira | null, date: string, only?: string): Promise<PlannedWorklog[]> {
     if (!j) throw failure('invalid_params', 'No Jira connection: connect Jira in Orca, or enter a URL, email and token in Setup.')
     if (c.destination === 'jira') {
       if (!j.rest) {
@@ -537,10 +537,10 @@ export default function activate(orca: OrcaWorkerApi): void {
           "Jira worklogs need a Jira API token (Orca's Jira connection can read issues but not write worklogs). Add one in Setup, or post to Tempo."
         )
       }
-      return planWorklogs(await dayView(date, c, j)).map((w) => ({ ...w, body: jiraWorklogBody(w) }))
+      return planWorklogs(await dayView(date, c, j), only).map((w) => ({ ...w, body: jiraWorklogBody(w) }))
     }
     if (!c.tempoToken) throw failure('invalid_params', 'Set the Tempo API token in Setup first.')
-    const planned = planWorklogs(await dayView(date, c, j))
+    const planned = planWorklogs(await dayView(date, c, j), only)
     const accountId = await j.accountId()
     const known = await lookup(j, 'key', planned.map((w) => w.key))
     return planned.map((w) => {
@@ -550,19 +550,19 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   }
 
-  orca.panels.handle('push.preview', async ({ date }) => {
+  orca.panels.handle('push.preview', async ({ date, key }) => {
     const c = await config()
-    return { destination: c.destination, worklogs: await plan(c, await jiraAccess(c), checkDate(date)) }
+    return { destination: c.destination, worklogs: await plan(c, await jiraAccess(c), checkDate(date), key) }
   })
 
-  orca.panels.handle('push.commit', async ({ date }) => {
+  orca.panels.handle('push.commit', async ({ date, key }) => {
     const d = checkDate(date)
     if (pushing) throw failure('conflict', 'A push is already running.')
     pushing = true
     try {
       const c = await config()
       const j = await jiraAccess(c)
-      const worklogs = await plan(c, j, d)
+      const worklogs = await plan(c, j, d, key)
       const send =
         c.destination === 'jira'
           ? (w: PlannedWorklog) => (j!.rest as NonNullable<Jira['rest']>).addWorklog(w)

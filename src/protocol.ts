@@ -108,11 +108,11 @@ declare module 'orca' {
     'day.assign': { input: { date: string; hash?: string; context?: string; key: string }; output: DayView }
     /** What a push of that day would send; sends nothing. */
     'push.preview': {
-      input: { date: string }
+      input: { date: string; key?: string }
       output: { destination: 'jira' | 'tempo'; worklogs: PlannedWorklog[] }
     }
-    /** Sends that day's worklogs; an entry already pushed is never sent again. */
-    'push.commit': { input: { date: string }; output: { results: PushResult[]; day: DayView } }
+    /** Sends that day's worklogs (only the entry `key` if given); an entry already pushed is never sent again. */
+    'push.commit': { input: { date: string; key?: string }; output: { results: PushResult[]; day: DayView } }
     /** Changes a worklog already in Tempo (time, length, description). */
     'logged.update': {
       input: { id: string; startTime?: string; minutes?: number; description?: string }

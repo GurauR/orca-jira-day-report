@@ -346,10 +346,11 @@ export function reportText(view: DayView): string {
 
 /** Planned worklogs: included, not yet pushed, more than zero, at their calendar start time. */
 export function planWorklogs(
-  view: DayView
+  view: DayView,
+  only?: string
 ): { key: string; date: string; startTime: string; seconds: number; description: string }[] {
   return view.entries
-    .filter((e) => e.include && !e.pushed && e.minutes > 0)
+    .filter((e) => e.include && !e.pushed && e.minutes > 0 && (!only || e.key === only))
     .map((e) => ({ key: e.key, date: view.date, startTime: e.startTime, seconds: e.minutes * 60, description: e.description }))
 }
 
