@@ -195,7 +195,7 @@ export type Commit = { hash: string; ts: number; key: string | null; subject: st
 /** `ctx`: where you were when there was no ticket key, e.g. `fairmatserver · master`. */
 export type Focus = { ts: number; key: string | null; ctx?: string }
 export type AgentSpan = { pane: string; ws?: string; key: string | null; ctx?: string; start: number; end: number | null }
-export type Edit = { minutes?: number; include?: boolean; description?: string; startTime?: string }
+export type Edit = { minutes?: number; include?: boolean; description?: string; startTime?: string; deleted?: boolean }
 export type CtxSpan = { ctx: string; key: string; from: number; to: number }
 export type Pushed ={ id: string; at: number; destination: string; seconds?: number }
 
@@ -211,6 +211,8 @@ export type DayState = {
   /** Entries added by hand: `id` is `KEY#n`; edits and pushes of them are keyed by that id. */
   manual: { id: string; key: string }[]
   pushed: Record<string, Pushed>
+  /** Deleted no-ticket stretches, as `label@from`. */
+  hidden?: string[]
 }
 
 export function emptyDay(date: string): DayState {
@@ -365,13 +367,15 @@ export function buildView(
     if (id.includes('@') && !shown.has(id)) entries.push(entryOf(id, id.split('@')[0]))
   }
   entries.push(...day.manual.map((m) => entryOf(m.id, m.key)))
+  // ponytail: a deleted session is remembered by its id; if its start moves, it comes back.
+  const visible = entries.filter((e) => !day.edits[e.id]?.deleted)
   // Time outside any ticket: shown to fill gaps, pushable only once assigned to a ticket.
   const byCtx = new Map<string, Slice[]>()
   for (const x of slices) if (x.key?.startsWith(CTX)) byCtx.set(x.key.slice(CTX.length), [...(byCtx.get(x.key.slice(CTX.length)) ?? []), x])
   // One block per stretch, so a stretch can go to a ticket without taking the rest of the workspace.
   const outside = [...byCtx]
     .flatMap(([label, sl]) => sessionsOf(sl).map((x) => ({ label, x })))
-    .filter(({ x }) => x.minutes >= MIN_FOCUS_MINUTES)
+    .filter(({ label, x }) => x.minutes >= MIN_FOCUS_MINUTES && !day.hidden?.includes(`${label}@${x.from}`))
     .map(({ label, x }) => ({
       label,
       minutes: roundMinutes(x.minutes, s.roundingMinutes),
@@ -386,10 +390,10 @@ export function buildView(
     .map((c) => ({ hash: c.hash, ts: c.ts, subject: c.subject, repo: c.repo }))
   return {
     date: day.date,
-    entries,
+    entries: visible,
     unassigned,
     contexts: outside,
-    totalMinutes: entries.filter((e) => e.include).reduce((n, e) => n + e.minutes, 0),
+    totalMinutes: visible.filter((e) => e.include).reduce((n, e) => n + e.minutes, 0),
     destination: s.destination,
     jiraBaseUrl: s.jiraBaseUrl,
     configured: s.configured

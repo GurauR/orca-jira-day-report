@@ -563,14 +563,12 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
           b.editable ? h('div', { class: 'grip' }) : null
         )
         el.addEventListener('pointerdown', (ev) => onPointerDown(ev, b, el, first))
-        if (b.kind !== 'ctx') {
-          el.addEventListener('contextmenu', (ev) => {
-            ev.preventDefault()
-            pointerDown = false
-            menu = { x: ev.clientX, y: ev.clientY, b }
-            render()
-          })
-        }
+        el.addEventListener('contextmenu', (ev) => {
+          ev.preventDefault()
+          pointerDown = false
+          menu = { x: ev.clientX, y: ev.clientY, b }
+          render()
+        })
         col.append(el)
       }
       // Empty slot: hover shows a ghost, click adds a 30 min worklog there, drag picks the period.
@@ -661,17 +659,22 @@ export function mountCalendar(root: HTMLElement): Promise<void> {
       description: b.logged?.description ?? b.entry?.description ?? ''
     }), 'Duplicated as a new entry: review and push it.')
     const e = b.entry
-    const del: HTMLElement = b.logged
-      ? item('Delete from Tempo', () => void act(() => plugin.request('logged.delete', { id: b.logged!.id }), 'Deleted from Tempo.'), busy, true)
-      : e?.pushed
-        ? item('Delete (already pushed)', () => {}, true)
-        : e && e.id.includes('#')
-          ? item('Remove', () => void act(() => plugin.request('day.remove', { date: b.date, id: e.id })), busy, true)
-          : item('Leave out of the push', () => void act(() => plugin.request('day.update', { date: b.date, id: e!.id, include: false })), busy || !e?.include)
+    const del: Kid[] = b.logged
+      ? [item('Delete from Tempo', () => void act(() => plugin.request('logged.delete', { id: b.logged!.id }), 'Deleted from Tempo.'), busy, true)]
+      : b.kind === 'ctx'
+        ? [item('Delete', () => void act(() => plugin.request('day.delete', { date: b.date, context: b.context, from: b.ctxFrom })), busy, true)]
+        : e?.pushed
+          ? [item('Delete (already pushed)', () => {}, true)]
+          : e && e.id.includes('#')
+            ? [item('Remove', () => void act(() => plugin.request('day.remove', { date: b.date, id: e.id })), busy, true)]
+            : [
+                item('Leave out of the push', () => void act(() => plugin.request('day.update', { date: b.date, id: e!.id, include: false })), busy || !e?.include),
+                item('Delete', () => void act(() => plugin.request('day.delete', { date: b.date, id: e!.id })), busy, true)
+              ]
     const x = Math.min(m.x, window.innerWidth - 190)
-    const y = Math.min(m.y, window.innerHeight - 80)
+    const y = Math.min(m.y, window.innerHeight - 110)
     return h('div', { class: 'menu', style: `left: ${Math.max(0, x)}px; top: ${Math.max(0, y)}px` },
-      item('Duplicate', dup, busy || !b.key), del)
+      item('Duplicate', dup, busy || !b.key || b.kind === 'ctx'), ...del)
   }
 
   // ---- drawers ---------------------------------------------------------------------------

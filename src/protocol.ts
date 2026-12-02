@@ -116,6 +116,8 @@ declare module 'orca' {
     'day.add': { input: { date: string; key: string; startTime: string; minutes: number; description?: string }; output: DayView }
     /** Removes a manual entry that was not pushed yet. */
     'day.remove': { input: { date: string; id: string }; output: DayView }
+    /** Deletes a detected entry (`id`) or a no-ticket stretch (`context` + `from`) from the day. */
+    'day.delete': { input: { date: string; id?: string; context?: string; from?: number }; output: DayView }
     /** Gives a commit (`hash`) or one stretch of a context's time (`context`, `from`, `to` in ms) a ticket key; an empty key removes it. */
     'day.assign': { input: { date: string; hash?: string; context?: string; from?: number; to?: number; key: string }; output: DayView }
     /** Jira issues for the ticket autocomplete: by key or words from the title; no query = yours. */

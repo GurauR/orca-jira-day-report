@@ -266,3 +266,17 @@ test('a ticket worked on in two far-apart stretches gets two blocks', () => {
   const a = v.entries.filter((e) => e.key === 'A-1')
   assert.deepEqual(a.map((e) => [e.id, e.startTime, e.minutes]), [['A-1', '09:00', 30], ['A-1@11:00', '11:00', 30]])
 })
+
+test('a deleted entry and a deleted no-ticket stretch leave the day', () => {
+  const day = emptyDay(DAY)
+  day.focus = [{ ts: at(9), key: 'A-1' }, { ts: at(10), key: null, ctx: 'repo · main' }]
+  const s = { idleMinutes: 90, roundingMinutes: 15, destination: 'jira' as const, jiraBaseUrl: '', configured: true }
+  let v = buildView(day, {}, s, at(11))
+  assert.equal(v.entries.some((e) => e.key === 'A-1'), true)
+  assert.equal(v.contexts.length, 1)
+  day.edits['A-1'] = { deleted: true }
+  day.hidden = [`repo · main@${v.contexts[0].from}`]
+  v = buildView(day, {}, s, at(11))
+  assert.equal(v.entries.some((e) => e.key === 'A-1'), false)
+  assert.equal(v.contexts.length, 0)
+})

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- Delete suggested (yellow) and left-out or no-ticket (gray) blocks from the right-click menu, not
+  only leave them out of the push.
+- Adds a cover image for the marketplace listing.
+
 ## 0.5.0
 
 - Removes the full-width tab: it needed a `Jira Day Report.jdr-week` file in the workspace and

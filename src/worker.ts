@@ -548,6 +548,20 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   })
 
+  orca.panels.handle('day.delete', async ({ date, id: rawId, context, from }) => {
+    const d = checkDate(date)
+    return mutate(d, (day) => {
+      if (typeof context === 'string') {
+        if (!Number.isFinite(from)) throw failure('invalid_params', 'Give the stretch to delete.')
+        day.hidden = [...(day.hidden ?? []), `${context}@${from}`]
+        return
+      }
+      const id = entryId(rawId)
+      if (day.pushed[id]) throw failure('invalid_params', 'That entry was already pushed.')
+      day.edits[id] = { ...day.edits[id], deleted: true }
+    })
+  })
+
   orca.panels.handle('day.assign', async ({ date, hash, context, from, to, key }) => {
     const d = checkDate(date)
     const k = String(key ?? '').trim().toUpperCase()
