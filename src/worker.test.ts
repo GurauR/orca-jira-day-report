@@ -178,6 +178,9 @@ test('ticket suggestions: by words, by exact key, and yours when empty', async (
     assert.ok(jql.includes('key = "AA-1"'))
     await worker.request('tickets.search', { query: 'fix "login' })
     assert.ok(jql.includes('summary ~ "fix*" AND summary ~ "login*" ORDER BY updated DESC'), 'quotes are stripped, every word is a prefix')
+    jql.length = 0
+    await worker.request('tickets.search', { query: 'aa-' })
+    assert.ok(jql.includes('project = "AA" ORDER BY updated DESC'), 'a partial key scans its project')
     await worker.request('tickets.search', { query: '' })
     assert.ok(jql.includes('assignee = currentUser() ORDER BY updated DESC'))
   } finally {

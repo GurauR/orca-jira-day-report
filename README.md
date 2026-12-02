@@ -36,12 +36,8 @@ The result is a draft.
 
 ### The week calendar
 
-A calendar laid out like Tempo's, by hour. It opens in two places:
-
-- **Sidebar panel:** the **Jira Day Report** panel shows one day at a time while the sidebar is
-  narrow, and the whole week once it is wide.
-- **Full-width tab:** in the tab bar's **+** menu, choose **Jira Day Report: week calendar**.
-  The tab's file content is not used.
+A calendar laid out like Tempo's, by hour, in the **Jira Day Report** sidebar panel. It shows one
+day at a time while the sidebar is narrow, and the whole week once you widen it.
 
 How it reads:
 
@@ -166,7 +162,7 @@ orca plugin dev request . day.get --data '{"refresh":true}'
 | `src/worker.ts` | Signals, storage, poll loop, status bar and panel handlers |
 | `src/calendar.ts` | The hour calendar (plain DOM): drag, resize, drawers |
 | `src/layout.ts` | Calendar geometry: snapping, overlap lanes, hour range |
-| `src/sidebar.ts`, `src/tab.ts` | The sidebar panel and the full-width tab, both mounting the calendar |
+| `src/sidebar.ts` | The sidebar panel, mounting the calendar |
 | `src/protocol.ts` | The typed panel ↔ worker contract |
 
 ## License

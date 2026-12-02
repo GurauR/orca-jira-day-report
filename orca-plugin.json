@@ -21,24 +21,6 @@
         "ui": "html"
       }
     ],
-    "customEditors": [
-      {
-        "id": "week",
-        "title": "Week calendar",
-        "extensions": [
-          ".jdr-week"
-        ],
-        "entry": "src/tab.ts",
-        "frame": "isolated"
-      }
-    ],
-    "newFiles": [
-      {
-        "id": "week",
-        "title": "Jira Day Report: week calendar",
-        "extension": ".jdr-week"
-      }
-    ],
     "commands": [
       {
         "id": "dismissReminder",
@@ -182,9 +164,6 @@
   "capabilities": [
     {
       "kind": "workspace:read"
-    },
-    {
-      "kind": "workspace:write"
     },
     {
       "kind": "agent:read"

@@ -1,6 +1,5 @@
 // The week calendar, drawn with plain DOM so blocks can sit on an hour grid and be dragged.
-// Used by the sidebar panel (src/sidebar.ts) and the full-width tab (src/tab.ts); narrow widths
-// show one day at a time. Every change goes through the worker (plugin.request).
+// Used by the sidebar panel (src/sidebar.ts); narrow widths show one day at a time. Every change goes through the worker (plugin.request).
 import { contextSentence, formatMinutes, parseHours, reportText } from './core'
 import { fromMin, hourRange, lanes, snap, toMin } from './layout'
 import type { DayView, EntryView, LoggedWorklog, PlannedWorklog, SetupStatus, WeekView } from './protocol'
@@ -18,12 +17,13 @@ type Block = {
   logged?: LoggedWorklog
   /** Time in a workspace with no ticket: its `project · branch` label. */
   context?: string
+  ctxFrom?: number
 }
 
 type Drawer =
   | { kind: 'entry'; date: string; id: string }
   | { kind: 'logged'; id: string }
-  | { kind: 'context'; date: string; label: string }
+  | { kind: 'context'; date: string; label: string; from: number }
   | { kind: 'day'; date: string }
   | { kind: 'new'; date: string; start: number; minutes: number }
   | { kind: 'push'; date: string; id?: string; destination: string; worklogs: PlannedWorklog[] }
@@ -59,10 +59,11 @@ label { display: block; color: var(--dim); margin: 8px 0 2px; }
 .grow { flex: 1; }
 .pill { border-radius: 99px; padding: 1px 8px; background: var(--soft); white-space: nowrap; }
 .pill.ok { background: color-mix(in srgb, var(--green) 25%, transparent); }
-.note { padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: pre-wrap; }
-.note.danger { background: color-mix(in srgb, var(--red) 16%, transparent); }
-.note.success { background: color-mix(in srgb, var(--green) 16%, transparent); }
-.note.warning { background: color-mix(in srgb, var(--amber) 18%, transparent); }
+.toasts { position: fixed; top: 40px; right: 8px; z-index: 30; display: flex; flex-direction: column; gap: 6px; max-width: min(380px, calc(100% - 16px)); }
+.note { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); box-shadow: 0 4px 14px rgba(0,0,0,.25); white-space: pre-wrap; }
+.note.danger { background: color-mix(in srgb, var(--red) 16%, var(--bg)); }
+.note.success { background: color-mix(in srgb, var(--green) 16%, var(--bg)); }
+.note.warning { background: color-mix(in srgb, var(--amber) 18%, var(--bg)); }
 .note button { margin-left: 6px; }
 .days { display: grid; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 4; background: var(--bg); }
 .dayhead { padding: 4px 6px; border-left: 1px solid var(--line); cursor: pointer; min-width: 0; }
@@ -72,7 +73,7 @@ label { display: block; color: var(--dim); margin: 8px 0 2px; }
 .dayhead .t { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dayhead .t.ok { color: var(--green); }
 .dayhead .warn { color: var(--amber); }
-.scroll { flex: 1; overflow: auto; position: relative; scrollbar-gutter: stable; padding-right: 6px; } /* blocks and headers clear the scrollbar, even an overlay one */
+.scroll { flex: 1; overflow: auto; position: relative; scrollbar-gutter: stable; padding-right: 6px; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--orca-foreground) 25%, transparent) transparent; } /* blocks and headers clear the scrollbar, even an overlay one */
 .grid { display: grid; position: relative; margin: 8px 0 12px; }
 .gutter { position: relative; }
 .hour { position: absolute; right: 4px; color: var(--dim); font-size: 10px; transform: translateY(-6px); }
@@ -114,6 +115,13 @@ pre { background: var(--soft); padding: 6px; border-radius: 6px; overflow: auto;
 .check { display: flex; align-items: center; gap: 6px; margin-top: 10px; color: var(--fg); }
 .check input { width: auto; }
 .menu { position: fixed; z-index: 20; min-width: 170px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 4px; box-shadow: 0 6px 20px rgba(0,0,0,.3); display: flex; flex-direction: column; }
+.suggest { position: fixed; z-index: 30; overflow: auto; background: var(--orca-background); color: var(--orca-foreground); border: 1px solid var(--orca-border, rgba(128,128,128,.35)); border-radius: 8px; padding: 3px; box-shadow: 0 6px 20px rgba(0,0,0,.35); font: 12px/1.35 system-ui, sans-serif; }
+.suggest[hidden] { display: none; }
+.suggest .opt { padding: 5px 8px; border-radius: 5px; cursor: pointer; display: flex; flex-direction: column; min-width: 0; }
+.suggest .opt span { color: var(--orca-muted-foreground, rgba(128,128,128,.9)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggest.busy .opt { opacity: .5; }
+.suggest .hint { padding: 6px 8px; color: var(--orca-muted-foreground, rgba(128,128,128,.9)); }
+.suggest .opt:hover, .suggest .opt.on { background: color-mix(in srgb, var(--orca-foreground) 10%, transparent); }
 .menu button { text-align: left; }
 .menu button:hover:not(:disabled) { background: var(--soft); }
 .menu .danger-text { color: var(--red); }
@@ -170,13 +178,13 @@ function blocksOf(w: WeekView, day: DayView): Block[] {
     out.push({ id: `e:${e.id}`, kind, editable: !e.pushed, date: day.date, key: e.key, title: e.title, start: toMin(e.startTime), minutes: Math.max(e.minutes, 15), entry: e })
   }
   for (const c of day.contexts) {
-    out.push({ id: `c:${c.label}`, kind: 'ctx', editable: false, date: day.date, key: c.label, title: 'No ticket: click to assign one', start: toMin(c.startTime), minutes: Math.max(c.minutes, 15), context: c.label })
+    out.push({ id: `c:${c.label}@${c.from}`, kind: 'ctx', editable: false, date: day.date, key: c.label, title: 'No ticket: click to assign one', start: toMin(c.startTime), minutes: Math.max(c.minutes, 15), context: c.label, ctxFrom: c.from })
   }
   return out
 }
 
 /** Resolves once the first week is drawn. */
-export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
+export function mountCalendar(root: HTMLElement): Promise<void> {
   document.head.append(h('style', {}, CSS))
   const plugin = orca.plugin
 
@@ -185,6 +193,14 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
   let shown: string | null = null
   let selected: string | null = null
   let drawer: Drawer | null = null
+  // The blue block of the "New worklog" drawer, moved live as its fields change.
+  let slot: HTMLElement | null = null
+  let slotFirst = 0
+  const placeSlot = (s: number, len: number): void => {
+    if (!slot) return
+    slot.style.cssText = `top: ${(s - slotFirst) * PPM}px; height: ${len * PPM - 2}px; left: 2px; right: 2px`
+    slot.textContent = `${fromMin(s)}–${fromMin(s + len)} · ${hrs(len)}`
+  }
   let message: { tone: 'danger' | 'success' | 'warning' | 'info'; text: string } | null = null
   let pending: { id: string; date: string; key: string | null; startTime: string; minutes: number } | null = null
   let menu: { x: number; y: number; b: Block } | null = null
@@ -202,14 +218,29 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
   }
 
   let seq = 0
+  let inFlight = false
+  let dirty = false
 
   /** Draws the stored week at once, then catches up in the background: git first, Tempo after. */
-  async function load(refresh = false): Promise<void> {
+  async function load(refresh = false, announce = false): Promise<void> {
     const me = ++seq
+    inFlight = true
+    dirty = false
+    try {
+      await loadWeek(me, refresh, announce)
+    } finally {
+      if (me === seq) {
+        inFlight = false
+        if (dirty) void load() // something changed meanwhile: catch up once, silently
+      }
+    }
+  }
+
+  async function loadWeek(me: number, refresh: boolean, announce: boolean): Promise<void> {
     const ask = (fresh: boolean) =>
       plugin.request('week.get', { ...(shown ? { start: shown } : {}), refresh: fresh, skipLogged: true }, { timeoutMs: 120_000 })
+    const keep = week?.logged ? week : null // kept below when the same week comes back
     try {
-      const keep = week?.logged && week.start === shown ? week : null // same week: keep Tempo blocks meanwhile
       week = await ask(false)
       if (keep && week.start === keep.start) week = { ...week, logged: keep.logged, loggedError: keep.loggedError }
       if (!selected || selected < week.start || selected > week.days[6].date) {
@@ -219,8 +250,6 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
       render()
       status = await plugin.request('settings.status')
       if (refresh) {
-        loadingTempo = true
-        render()
         const fresh = await ask(true)
         if (me !== seq) return
         if (JSON.stringify(fresh.days) !== JSON.stringify(week.days)) week = { ...fresh, logged: week.logged, loggedError: week.loggedError }
@@ -232,7 +261,7 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
     render()
     if (week && week.destination === 'tempo') {
       const start = week.start
-      loadingTempo = true
+      loadingTempo = announce // only when opening or changing week; everything else is silent
       render()
       try {
         const r = await plugin.request('week.logged', { start, refresh }, { timeoutMs: 120_000 })
@@ -248,6 +277,7 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
 
   let reloadTimer: ReturnType<typeof setTimeout> | undefined
   plugin.on('day.changed', () => {
+    if (inFlight) { dirty = true; return } // our own git re-scan posts these; one catch-up after the load
     clearTimeout(reloadTimer)
     reloadTimer = setTimeout(() => void load(), 300)
   })
@@ -269,28 +299,85 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
     }
   }
 
-  /** A ticket input suggesting Jira issues (native datalist) by key or words from the title. */
-  const suggestions = h('datalist', { id: 'tickets' })
-  document.body.append(suggestions)
+  /** A ticket input suggesting Jira issues by key or words from the title. */
+  // The popup lives on <html>: the root is document.body and every render replaces its children.
+  const popup = h('div', { class: 'suggest' })
+  popup.hidden = true
+  popup.addEventListener('mousedown', (ev) => ev.preventDefault()) // keep focus in the input
+  document.documentElement.append(popup)
   function ticketInput(): HTMLInputElement {
-    const input = h('input', { placeholder: 'ABC-123 or words from the title', autocomplete: 'off' })
-    input.setAttribute('list', 'tickets')
+    const input = h('input', { placeholder: 'ABC-123 or words from the title' })
     let timer: ReturnType<typeof setTimeout> | undefined
     let latest = 0
+    let active = -1
+    const close = (): void => {
+      latest++
+      popup.hidden = true
+    }
+    const choose = (key: string): void => {
+      input.value = key
+      close()
+    }
+    const mark = (i: number): void => {
+      const rows = Array.from(popup.children) as HTMLElement[]
+      active = rows.length ? (i + rows.length) % rows.length : -1
+      rows.forEach((r, n) => r.classList.toggle('on', n === active))
+      rows[active]?.scrollIntoView({ block: 'nearest' })
+    }
+    const place = (): void => {
+      const r = input.getBoundingClientRect()
+      const room = innerHeight - r.bottom - 8
+      const above = r.top - 8 > room // open on whichever side has more space
+      popup.style.left = `${Math.max(4, r.left)}px`
+      popup.style.width = `${Math.min(r.width, innerWidth - 8)}px`
+      popup.style.maxHeight = `${Math.max(100, Math.min(480, above ? r.top - 8 : room))}px`
+      popup.style.top = above ? '' : `${r.bottom + 2}px`
+      popup.style.bottom = above ? `${innerHeight - r.top + 2}px` : ''
+      popup.hidden = false
+    }
+    const show = (found: { key: string; title: string }[]): void => {
+      popup.classList.remove('busy')
+      popup.replaceChildren(
+        ...(found.length
+          ? found.map((t) => h('div', { class: 'opt', onClick: () => choose(t.key) }, h('b', {}, t.key), h('span', {}, t.title)))
+          : [h('div', { class: 'hint' }, 'No matching tickets')])
+      )
+      place()
+      mark(-1)
+    }
     const search = (): void => {
       clearTimeout(timer)
+      // Say so right away: old results stay, dimmed, while the new ones load.
+      if (popup.hidden || popup.querySelector('.hint')) {
+        popup.replaceChildren(h('div', { class: 'hint' }, 'Searching Jira…'))
+        mark(-1)
+      }
+      popup.classList.add('busy')
+      place()
       timer = setTimeout(async () => {
         const mine = ++latest
         try {
           const found = await plugin.request('tickets.search', { query: input.value })
-          if (mine === latest) suggestions.replaceChildren(...found.map((t) => h('option', { value: t.key, label: t.title })))
+          if (mine === latest && document.activeElement === input) show(found)
         } catch {
-          // Suggestions are a convenience: typing a key by hand still works.
+          if (mine === latest) close() // Suggestions are a convenience: typing a key by hand still works.
         }
       }, 250)
     }
     input.addEventListener('input', search)
     input.addEventListener('focus', search)
+    input.addEventListener('blur', close)
+    input.addEventListener('keydown', (ev) => {
+      if (popup.hidden) return
+      const row = popup.children[active] as HTMLElement | undefined
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') mark(active + (ev.key === 'ArrowDown' ? 1 : -1))
+      else if (ev.key === 'Escape' || (ev.key === 'Enter' && row)) {
+        if (row) choose(row.querySelector('b')!.textContent!)
+        else close()
+      } else return
+      ev.preventDefault()
+      ev.stopImmediatePropagation() // not the caller's Enter-to-assign, nor the global Escape
+    })
     return input
   }
 
@@ -324,7 +411,7 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
         drawer = b.logged
           ? { kind: 'logged', id: b.logged.id }
           : b.context
-            ? { kind: 'context', date: b.date, label: b.context }
+            ? { kind: 'context', date: b.date, label: b.context, from: b.ctxFrom! }
             : { kind: 'entry', date: b.date, id: b.entry!.id }
         confirmDelete = false
         render()
@@ -358,7 +445,7 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
       // Git re-scan + Tempo fetch only the first time a week is opened; revisits use the worker cache.
       const first = !visited.has(s ?? '')
       visited.add(s ?? '')
-      void load(first)
+      void load(first, true)
     }
     return h('div', { class: 'bar' },
       h('button', { class: 'ghost', title: 'Previous week', onClick: () => go(shiftWeek(w.start, -1)) }, '◀'),
@@ -368,7 +455,6 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
       h('span', { class: 'grow' }),
       h('span', { class: `pill ${goal && logged >= goal ? 'ok' : ''}`, title: 'Logged this week' }, `${hrs(logged)} / ${hrs(goal)}`),
       sugg ? pushAll(w, sugg) : null,
-      inTab ? null : h('button', { class: 'ghost', title: 'Open full width', onClick: () => void act(() => plugin.request('view.open')) }, '⤢'),
       h('button', { class: 'ghost', title: weekend ? 'Hide the weekend' : 'Show the weekend', onClick: () => { weekend = !weekend; render() } }, weekend ? '7d' : '5d'),
       h('button', { class: 'ghost', title: 'Re-read git and Tempo', disabled: busy, onClick: () => void load(true) }, '↻'),
       h('button', { class: 'ghost', title: 'Setup', onClick: () => { drawer = { kind: 'setup' }; render() } }, '⚙')
@@ -488,6 +574,13 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
         col.append(el)
       }
       // Empty slot: hover shows a ghost, click adds a 30 min worklog there, drag picks the period.
+      // While the "New worklog" drawer is open, its period stays drawn in blue, like the hover.
+      if (drawer?.kind === 'new' && drawer.date === d.date) {
+        slot = h('div', { class: 'block ghost' })
+        slotFirst = first
+        placeSlot(drawer.start, drawer.minutes)
+        col.append(slot)
+      }
       const ghost = h('div', { class: 'block ghost', style: 'display: none' })
       col.append(ghost)
       const at = (ev: PointerEvent): number => Math.max(0, Math.min(24 * 60, first + (ev.clientY - col.getBoundingClientRect().top) / PPM))
@@ -528,9 +621,7 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
 
     // Headers scroll horizontally with the grid and stay on top: their columns line up with it.
     const scroll = h('div', { class: 'scroll' }, heads, grid)
-    requestAnimationFrame(() => {
-      scroll.scrollTop = scrollTop ?? Math.max(0, (8 * 60 - first) * PPM)
-    })
+    scroll.dataset.top = String(scrollTop ?? Math.max(0, (8 * 60 - first) * PPM)) // applied by render() once attached
     scroll.addEventListener('scroll', () => (scrollTop = scroll.scrollTop))
 
     const box = h('div', { style: 'display: flex; flex-direction: column; flex: 1; min-height: 0' })
@@ -619,8 +710,8 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
       h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Start'), start), h('div', {}, h('label', {}, 'Hours'), hours)),
       h('label', {}, 'Description'), desc,
       h('label', { class: 'check' }, include, 'Include in the push'),
-      ...e.contexts.map((label) => h('div', { class: 'item' }, `Includes the time in ${label}`, h('div', { class: 'row' },
-        h('button', { disabled: busy || Boolean(e.pushed), onClick: () => void act(() => plugin.request('day.assign', { date, context: label, key: '' })) }, 'Remove')
+      ...e.contexts.map(({ label, from }) => h('div', { class: 'item' }, `Includes the time in ${label}`, h('div', { class: 'row' },
+        h('button', { disabled: busy || Boolean(e.pushed), onClick: () => void act(() => plugin.request('day.assign', { date, context: label, from, key: '' })) }, 'Remove')
       ))),
       e.commits.length ? h('h3', {}, `${e.commits.length} commit(s)`) : null,
       ...e.commits.map((c) => h('div', { class: 'item' }, `${clock(c.ts)} ${c.subject}`, h('div', { class: 'muted' }, c.repo))),
@@ -634,6 +725,13 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
     const start = h('input', { type: 'time', step: 900, value: fromMin(startMin) })
     const hours = h('input', { value: String(Math.round((len / 60) * 100) / 100) })
     const desc = h('textarea', { rows: 2 })
+    const sync = (): void => {
+      const m = parseHours(hours.value)
+      const [hh, mm] = start.value.split(':').map(Number)
+      if (m && m > 0 && Number.isFinite(hh)) placeSlot(hh * 60 + mm, m)
+    }
+    start.addEventListener('input', sync)
+    hours.addEventListener('input', sync)
     const add = (): void => {
       const minutes = parseHours(hours.value)
       if (minutes === null || minutes <= 0) return say('danger', 'Hours: use 1.5, 1,5 or 1:30.')
@@ -656,19 +754,19 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
     )
   }
 
-  function contextDrawer(w: WeekView, date: string, label: string): HTMLElement | null {
-    const c = w.days.find((d) => d.date === date)?.contexts.find((x) => x.label === label)
+  function contextDrawer(w: WeekView, date: string, label: string, from: number): HTMLElement | null {
+    const c = w.days.find((d) => d.date === date)?.contexts.find((x) => x.label === label && x.from === from)
     if (!c) return null
     const key = ticketInput()
     const assign = (): void => {
       drawer = null
-      void act(() => plugin.request('day.assign', { date, context: label, key: key.value }))
+      void act(() => plugin.request('day.assign', { date, context: label, from: c.from, to: c.to, key: key.value }))
     }
     key.addEventListener('keydown', (ev) => ev.key === 'Enter' && assign())
     return shell(
       h('span', {}, `${label} · ${longDay(date)}`),
       h('div', {}, `${contextSentence(label)}, about ${hrs(c.minutes)} from ${c.startTime}.`),
-      h('div', { class: 'muted' }, "This workspace has no ticket key, so the time can't be pushed yet. Give it a ticket: the time joins that ticket's entry for this day."),
+      h('div', { class: 'muted' }, "This workspace has no ticket key, so the time can't be pushed yet. Give it a ticket: just this stretch joins that ticket's entry for this day."),
       h('label', {}, 'Ticket'),
       h('div', { class: 'row' }, key, h('button', { class: 'primary', disabled: busy, onClick: assign }, 'Assign'))
     )
@@ -863,7 +961,7 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
       switch (drawer.kind) {
         case 'entry': return entryDrawer(w, drawer.date, drawer.id)
         case 'logged': return loggedDrawer(w, drawer.id)
-        case 'context': return contextDrawer(w, drawer.date, drawer.label)
+        case 'context': return contextDrawer(w, drawer.date, drawer.label, drawer.from)
         case 'day': return dayDrawer(w, drawer.date)
         case 'new': return newDrawer(drawer.date, drawer.start, drawer.minutes)
         case 'push': return pushDrawer(drawer)
@@ -918,7 +1016,9 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
     if (!w) {
       app.append(message ? h('div', { class: `note ${message.tone}` }, message.text) : h('div', { class: 'note' }, 'Reading the week…'))
     } else {
-      app.append(toolbar(w), ...notes(w).filter((n): n is Node => Boolean(n)), calendar(w, narrow), legend(w, narrow))
+      const toasts = notes(w).filter((n): n is Node => Boolean(n))
+      app.append(toolbar(w), calendar(w, narrow), legend(w, narrow))
+      if (toasts.length) app.append(h('div', { class: 'toasts' }, ...toasts))
       const dv = drawerView(w)
       if (dv) app.append(dv)
       if (menu) app.append(menuView(menu))
@@ -928,6 +1028,8 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
     const sheet = app.querySelector<HTMLElement>('.drawer.sheet')
     const scroll = app.querySelector<HTMLElement>('.scroll')
     if (sheet && scroll) scroll.style.paddingBottom = `${sheet.offsetHeight}px`
+    // Restore scroll in the same frame as the rebuild; doing it in a rAF flashed the top of the day on every render.
+    if (scroll) scroll.scrollTop = Number(scroll.dataset.top)
   }
 
   new ResizeObserver(() => {
@@ -941,5 +1043,5 @@ export function mountCalendar(root: HTMLElement, inTab = false): Promise<void> {
     }
   })
   render()
-  return load(true)
+  return load(true, true)
 }

@@ -17,7 +17,8 @@ export type EntryView = {
   description: string
   commits: CommitView[]
   /** Contexts without a ticket whose time was assigned to this entry. */
-  contexts: string[]
+  /** Stretches of no-ticket time given to this ticket (`from`: ms). */
+  contexts: { label: string; from: number }[]
   pushed: { id: string; at: number; destination: string; seconds?: number } | null
 }
 
@@ -26,7 +27,7 @@ export type DayView = {
   entries: EntryView[]
   unassigned: CommitView[]
   /** Time in a workspace with no ticket key (`project · branch`), not pushable until assigned. */
-  contexts: { label: string; minutes: number; startTime: string }[]
+  contexts: { label: string; minutes: number; startTime: string; from: number; to: number }[]
   totalMinutes: number
   destination: 'jira' | 'tempo'
   jiraBaseUrl: string
@@ -115,8 +116,8 @@ declare module 'orca' {
     'day.add': { input: { date: string; key: string; startTime: string; minutes: number; description?: string }; output: DayView }
     /** Removes a manual entry that was not pushed yet. */
     'day.remove': { input: { date: string; id: string }; output: DayView }
-    /** Gives a commit (`hash`) or a context's time (`context`) a ticket key; an empty key removes it. */
-    'day.assign': { input: { date: string; hash?: string; context?: string; key: string }; output: DayView }
+    /** Gives a commit (`hash`) or one stretch of a context's time (`context`, `from`, `to` in ms) a ticket key; an empty key removes it. */
+    'day.assign': { input: { date: string; hash?: string; context?: string; from?: number; to?: number; key: string }; output: DayView }
     /** Jira issues for the ticket autocomplete: by key or words from the title; no query = yours. */
     'tickets.search': { input: { query: string }; output: { key: string; title: string }[] }
     /** What a push of that day would send; sends nothing. */
@@ -133,8 +134,6 @@ declare module 'orca' {
     }
     /** Deletes a worklog from Tempo. */
     'logged.delete': { input: { id: string }; output: { ok: true } }
-    /** Opens the full-width calendar tab (creates `Jira Day Report.jdr-week` in the focused workspace). */
-    'view.open': { output: { ok: true } }
     /** Clears today's alert from the status bar and the calendar. */
     'alert.dismiss': { output: { ok: true } }
     /** Shows a test notification; `delivered` is what Orca reports. */

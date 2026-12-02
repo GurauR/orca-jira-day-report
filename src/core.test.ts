@@ -115,19 +115,19 @@ test('time in a workspace without a ticket is shown, and joins the ticket it is 
   day.focus = [{ ts: at(9), key: null, ctx: 'fairmatserver · master' }]
   const s = { idleMinutes: 90, roundingMinutes: 15, destination: 'jira' as const, jiraBaseUrl: '', configured: true }
   let v = buildView(day, {}, s, at(10))
-  assert.deepEqual(v.contexts, [{ label: 'fairmatserver · master', minutes: 60, startTime: '09:00' }])
+  assert.deepEqual(v.contexts, [{ label: 'fairmatserver · master', minutes: 60, startTime: '09:00', from: at(9), to: at(10) }])
   assert.equal(v.entries.length, 0, 'not pushable by itself')
   assert.equal(v.totalMinutes, 0)
   assert.match(reportText(v), /Worked on fairmatserver in branch master/)
-  day.assignedCtx['fairmatserver · master'] = 'PLC-7'
+  day.spans.push({ ctx: 'fairmatserver · master', key: 'PLC-7', from: v.contexts[0].from, to: v.contexts[0].to })
   v = buildView(day, {}, s, at(10))
   assert.deepEqual(v.contexts, [])
   assert.deepEqual(v.entries.map((e) => [e.key, e.minutes, e.description, e.contexts]), [
-    ['PLC-7', 60, 'Worked on fairmatserver in branch master', ['fairmatserver · master']]
+    ['PLC-7', 60, 'Worked on fairmatserver in branch master', [{ label: 'fairmatserver · master', from: at(9) }]]
   ])
 })
 
-test('assigning a context only covers the time before the assignment', () => {
+test('assigning a stretch of a context leaves the rest of the workspace alone', () => {
   const day = emptyDay(DAY)
   const ctx = 'fairmatserver · master'
   day.focus = [
@@ -135,11 +135,10 @@ test('assigning a context only covers the time before the assignment', () => {
     { ts: at(10), key: 'A-1' },
     { ts: at(11), key: null, ctx }
   ]
-  day.assignedCtx[ctx] = 'PLC-7'
-  day.assignedCtxAt[ctx] = at(10, 30)
+  day.spans.push({ ctx, key: 'PLC-7', from: at(9), to: at(10) })
   const v = buildView(day, {}, { idleMinutes: 90, roundingMinutes: 15, destination: 'jira', jiraBaseUrl: '', configured: true }, at(12))
   assert.deepEqual(v.entries.map((e) => [e.key, e.estimatedMinutes]).sort(), [['A-1', 60], ['PLC-7', 60]])
-  assert.deepEqual(v.contexts, [{ label: ctx, minutes: 60, startTime: '11:00' }], 'later time stays visible')
+  assert.deepEqual(v.contexts, [{ label: ctx, minutes: 60, startTime: '11:00', from: at(11), to: at(12) }], 'the other stretch stays visible')
 })
 
 test('the lead time stops at midnight and yesterday is ignored', () => {

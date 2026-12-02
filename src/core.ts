@@ -196,7 +196,8 @@ export type Commit = { hash: string; ts: number; key: string | null; subject: st
 export type Focus = { ts: number; key: string | null; ctx?: string }
 export type AgentSpan = { pane: string; ws?: string; key: string | null; ctx?: string; start: number; end: number | null }
 export type Edit = { minutes?: number; include?: boolean; description?: string; startTime?: string }
-export type Pushed = { id: string; at: number; destination: string; seconds?: number }
+export type CtxSpan = { ctx: string; key: string; from: number; to: number }
+export type Pushed ={ id: string; at: number; destination: string; seconds?: number }
 
 export type DayState = {
   date: string
@@ -205,17 +206,15 @@ export type DayState = {
   agents: AgentSpan[]
   edits: Record<string, Edit>
   assigned: Record<string, string>
-  /** Context label -> ticket key: that day's time in the context goes to the ticket. */
-  assignedCtx: Record<string, string>
-  /** When each assignment was made (ms): only time in the context up to then joins the ticket. */
-  assignedCtxAt: Record<string, number>
+  /** Time in a workspace without a ticket, given to a ticket for one stretch: [from, to) in ms. */
+  spans: CtxSpan[]
   /** Entries added by hand: `id` is `KEY#n`; edits and pushes of them are keyed by that id. */
   manual: { id: string; key: string }[]
   pushed: Record<string, Pushed>
 }
 
 export function emptyDay(date: string): DayState {
-  return { date, commits: [], focus: [], agents: [], edits: {}, assigned: {}, assignedCtx: {}, assignedCtxAt: {}, manual: [], pushed: {} }
+  return { date, commits: [], focus: [], agents: [], edits: {}, assigned: {}, spans: [], manual: [], pushed: {} }
 }
 
 /** Estimator key of time in a context without a ticket; never a Jira key. */
@@ -230,14 +229,11 @@ export function contextSentence(label: string): string {
 /** Every point of the day: commits, focus switches (not mere click-throughs) and agent spans. */
 export function pointsOf(day: DayState, now: number): Point[] {
   const points: Point[] = []
-  // No ticket key: the time goes to the ticket you assigned the context to, or to the context.
-  // An assignment covers what started before it was made; one without a time (stored before that
-  // was kept) covers the whole day.
-  // ponytail: judged by where a span starts, so one running across the click stays with the ticket.
+  // No ticket key: the time goes to the ticket whose assigned stretch holds it, else to the context.
+  // ponytail: judged by where a span starts, so one running across a stretch's edge stays outside.
   const keyOf = (key: string | null, ctx: string | undefined, ts: number): string | null => {
     if (key || !ctx) return key
-    const to = day.assignedCtx[ctx]
-    return to && ts <= (day.assignedCtxAt?.[ctx] ?? Infinity) ? to : CTX + ctx
+    return (day.spans ?? []).find((s) => s.ctx === ctx && ts >= s.from && ts < s.to)?.key ?? CTX + ctx
   }
   for (const c of day.commits) {
     points.push({ ts: c.ts, key: day.assigned[c.hash] ?? c.key, kind: 'commit' })
@@ -288,7 +284,7 @@ export type ViewSettings = {
 export const SESSION_GAP_MINUTES = 30
 
 /** One ticket's slices -> blocks: `from` of each, and its minutes. */
-function sessionsOf(slices: Slice[]): { from: number; minutes: number }[] {
+function sessionsOf(slices: Slice[]): { from: number; minutes: number; last: number }[] {
   const out: { from: number; minutes: number; last: number }[] = []
   for (const sl of [...slices].sort((a, b) => a.from - b.from)) {
     const cur = out.at(-1)
@@ -330,8 +326,8 @@ export function buildView(
     const subjects = [
       ...new Set(commits.map((c) => c.subject.replace(key, '').replace(/^[\s:\-–|\]\[()]+/, '') || c.subject))
     ]
-    const contexts = id === key ? Object.keys(day.assignedCtx).filter((l) => day.assignedCtx[l] === key) : []
-    if (!subjects.length) subjects.push(...contexts.map(contextSentence))
+    const contexts = id === key ? (day.spans ?? []).filter((x) => x.key === key).map((x) => ({ label: x.ctx, from: x.from })) : []
+    if (!subjects.length) subjects.push(...new Set(contexts.map((c) => contextSentence(c.label))))
     const estimated = sess ? Math.round(sess.minutes) : 0
     const edit = day.edits[id] ?? {}
     const sent = day.pushed[id]?.seconds
@@ -370,14 +366,20 @@ export function buildView(
   }
   entries.push(...day.manual.map((m) => entryOf(m.id, m.key)))
   // Time outside any ticket: shown to fill gaps, pushable only once assigned to a ticket.
-  const outside = [...est]
-    .filter(([k, m]) => k?.startsWith(CTX) && m >= MIN_FOCUS_MINUTES)
-    .map(([k, m]) => ({
-      label: (k as string).slice(CTX.length),
-      minutes: roundMinutes(m, s.roundingMinutes),
-      startTime: quarterClock(firsts.get(k) as number)
+  const byCtx = new Map<string, Slice[]>()
+  for (const x of slices) if (x.key?.startsWith(CTX)) byCtx.set(x.key.slice(CTX.length), [...(byCtx.get(x.key.slice(CTX.length)) ?? []), x])
+  // One block per stretch, so a stretch can go to a ticket without taking the rest of the workspace.
+  const outside = [...byCtx]
+    .flatMap(([label, sl]) => sessionsOf(sl).map((x) => ({ label, x })))
+    .filter(({ x }) => x.minutes >= MIN_FOCUS_MINUTES)
+    .map(({ label, x }) => ({
+      label,
+      minutes: roundMinutes(x.minutes, s.roundingMinutes),
+      startTime: quarterClock(x.from),
+      from: x.from,
+      to: x.last
     }))
-    .sort((a, b) => a.startTime.localeCompare(b.startTime))
+    .sort((a, b) => a.from - b.from)
   const unassigned = day.commits
     .filter((c) => !keyOf(c))
     .sort((a, b) => a.ts - b.ts)

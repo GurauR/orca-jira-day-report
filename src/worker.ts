@@ -3,8 +3,6 @@
 // panel and pushes worklogs on request. A save restarts it and drops memory, so everything that
 // must last lives in storage.
 import type { OrcaWorkerApi } from 'orca/worker'
-import { access, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
 import {
   addDays,
   buildView,
@@ -550,21 +548,19 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   })
 
-  orca.panels.handle('day.assign', async ({ date, hash, context, key }) => {
+  orca.panels.handle('day.assign', async ({ date, hash, context, from, to, key }) => {
     const d = checkDate(date)
     const k = String(key ?? '').trim().toUpperCase()
     if (k && !KEY_RE.test(k)) throw failure('invalid_params', `"${key}" is not a ticket key.`)
     return mutate(d, (day) => {
       if (typeof context === 'string') {
         if (!context || context.length > 500) throw failure('invalid_params', 'Unknown context.')
-        day.assignedCtxAt ??= {}
-        if (k) {
-          day.assignedCtx[context] = k
-          day.assignedCtxAt[context] = Date.now()
-        } else {
-          delete day.assignedCtx[context]
-          delete day.assignedCtxAt[context]
-        }
+        const span = Number.isFinite(from) && Number.isFinite(to) && to! > from! ? { from: from!, to: to! } : null
+        if (k && !span) throw failure('invalid_params', 'Give the stretch to assign.')
+        day.spans ??= []
+        // A new stretch replaces any it overlaps; removing one by its start drops just that one.
+        day.spans = day.spans.filter((x) => x.ctx !== context || (span ? x.from >= span.to || x.to <= span.from : Number.isFinite(from) && x.from !== from))
+        if (k) day.spans.push({ ctx: context, key: k, ...span! })
         return
       }
       if (!day.commits.some((c) => c.hash === hash)) throw failure('invalid_params', 'Unknown commit.')
@@ -579,16 +575,21 @@ export default function activate(orca: OrcaWorkerApi): void {
     const q = String(query ?? '').trim().slice(0, 100)
     const words = q.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean).slice(0, 6)
     if (!words.length) {
-      return (await j.search('assignee = currentUser() ORDER BY updated DESC', 8).catch(() => [])).map((i) => ({ key: i.key, title: i.summary }))
+      return (await j.search('assignee = currentUser() ORDER BY updated DESC', 15).catch(() => [])).map((i) => ({ key: i.key, title: i.summary }))
     }
     const text = words.map((w) => `summary ~ "${w}*"`).join(' AND ')
     // A key that does not exist makes JQL fail, so it is its own query.
-    const [byText, byKey] = await Promise.all([
-      j.search(`${text} ORDER BY updated DESC`, 8).catch(() => []),
-      KEY_RE.test(q.toUpperCase()) ? j.search(`key = "${q.toUpperCase()}"`, 1).catch(() => []) : []
+    const up = q.toUpperCase()
+    // JQL cannot prefix-match keys, so a partial key ("AA-1", "AA-") scans the project's recent issues.
+    // ponytail: only the 100 most recently updated issues of the project, page further if that misses.
+    const partial = /^([A-Z][A-Z0-9]+)-\d*$/.exec(up)
+    const [byText, byKey, byPrefix] = await Promise.all([
+      j.search(`${text} ORDER BY updated DESC`, 15).catch(() => []),
+      KEY_RE.test(up) ? j.search(`key = "${up}"`, 1).catch(() => []) : [],
+      partial ? j.search(`project = "${partial[1]}" ORDER BY updated DESC`, 100).catch(() => []) : []
     ])
     const seen = new Set<string>()
-    return [...byKey, ...byText].filter((i) => !seen.has(i.key) && seen.add(i.key)).map((i) => ({ key: i.key, title: i.summary }))
+    return [...byKey, ...byPrefix.filter((i) => i.key.startsWith(up)).slice(0, 15), ...byText].filter((i) => !seen.has(i.key) && seen.add(i.key)).map((i) => ({ key: i.key, title: i.summary }))
   })
 
   /** The exact bodies a push of `date` sends, at each block's calendar time. Tempo needs numeric
@@ -734,21 +735,6 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.commands.register('dismissReminder', async () => {
     await dismissAlert()
     return 'Reminder dismissed.'
-  })
-
-  // The calendar tab is an editor for a `.jdr-week` file, and Orca opens files of a workspace:
-  // use the focused workspace (or the first local one), creating the empty file there once.
-  orca.panels.handle('view.open', async () => {
-    const { workspaces: rows } = await orca.host.call('workspace.list')
-    const focused = (await orca.host.call('workspace.readContext').catch(() => null))?.workspaceId
-    const ws = rows.find((w) => w.id === focused && w.hostId === 'local') ?? rows.find((w) => w.hostId === 'local')
-    if (!ws) throw failure('invalid_params', 'No local workspace to open the calendar in.')
-    const file = 'Jira Day Report.jdr-week'
-    const path = join(ws.path, file)
-    await access(path).catch(() => writeFile(path, ''))
-    // Orca wants the path relative to the workspace root.
-    await orca.host.call('editor.open', { workspaceId: ws.id, path: file })
-    return { ok: true as const }
   })
 
   orca.panels.handle('alert.dismiss', async () => {

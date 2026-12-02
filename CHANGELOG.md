@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Removes the full-width tab: it needed a `Jira Day Report.jdr-week` file in the workspace and
+  never felt part of Orca. Widen the sidebar to see the whole week. Drops the `workspace:write`
+  permission it required.
+
 ## 0.4.0
 
 - Narrow calendar: each day tab shows its logged hours, and the day header no longer repeats
