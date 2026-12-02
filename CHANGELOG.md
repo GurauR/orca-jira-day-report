@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - Removes the full-width tab: it needed a `Jira Day Report.jdr-week` file in the workspace and
   never felt part of Orca. Widen the sidebar to see the whole week. Drops the `workspace:write`
